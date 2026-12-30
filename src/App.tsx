@@ -6,6 +6,8 @@ import { Deck } from "./components/Deck";
 import { Mixer } from "./components/Mixer";
 import { Library } from "./components/Library";
 import { History, HistoryEntry } from "./components/History";
+import { ExternalPlayerView, SYNC_CHANNEL } from "./components/ExternalPlayerView";
+import { calculatePlaybackRate } from "./playbackRate";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
 const MAX_HISTORY_ENTRIES = 60;
@@ -15,438 +17,6 @@ declare global {
     YT: any;
     onYouTubeIframeAPIReady: (() => void) | undefined;
   }
-}
-
-// Convert Pitch change to YouTube PlaybackRate multiplier
-const calculatePlaybackRate = (ptch: number) => {
-  const multiplier = 1 + ptch / 100;
-  if (multiplier <= 0.4) return 0.25;
-  if (multiplier <= 0.6) return 0.5;
-  if (multiplier <= 0.85) return 0.75;
-  if (multiplier <= 1.15) return 1.0;
-  if (multiplier <= 1.35) return 1.25;
-  if (multiplier <= 1.7) return 1.5;
-  return 2.0;
-};
-
-// =========================================================================
-//                   EXTERNAL PLAYER VIEW (PANTALLA EXTERNA)
-// =========================================================================
-interface ExternalPlayerViewProps {
-  playerType: string; // "A" | "B" | "dual"
-}
-
-export function ExternalPlayerView({ playerType }: ExternalPlayerViewProps) {
-  const [trackA, setTrackA] = useState<DJTrack | null>(null);
-  const [trackB, setTrackB] = useState<DJTrack | null>(null);
-  const [isPlayingA, setIsPlayingA] = useState(false);
-  const [isPlayingB, setIsPlayingB] = useState(false);
-  const [currentTimeA, setCurrentTimeA] = useState(0);
-  const [currentTimeB, setCurrentTimeB] = useState(0);
-  const [durationA, setDurationA] = useState(0);
-  const [durationB, setDurationB] = useState(0);
-
-  // EQ, gain & faders state for master output mix (applied to player volume)
-  const [volA, setVolA] = useState(100);
-  const [volB, setVolB] = useState(100);
-
-  // HUD and full-screen visibility toggles
-  const [isHudVisible, setIsHudVisible] = useState(true);
-
-  // Loop settings
-  const [loopA, setLoopA] = useState<{ active: boolean; start: number; end: number } | null>(null);
-  const [loopB, setLoopB] = useState<{ active: boolean; start: number; end: number } | null>(null);
-
-  const playerRefA = useRef<any>(null);
-  const playerRefB = useRef<any>(null);
-  const channelRef = useRef<BroadcastChannel | null>(null);
-
-  // YouTube API readiness inside Popout
-  const [isApiReady, setIsApiReady] = useState(false);
-
-  useEffect(() => {
-    // Dynamically load YouTube API inside popped-out window
-    if (window.YT && window.YT.Player) {
-      setIsApiReady(true);
-      return;
-    }
-
-    window.onYouTubeIframeAPIReady = () => {
-      setIsApiReady(true);
-    };
-
-    const tag = document.createElement("script");
-    tag.src = "https://www.youtube.com/iframe_api";
-    const firstScriptTag = document.getElementsByTagName("script")[0];
-    if (firstScriptTag && firstScriptTag.parentNode) {
-      firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
-    } else {
-      document.body.appendChild(tag);
-    }
-
-    return () => {
-      window.onYouTubeIframeAPIReady = undefined;
-    };
-  }, []);
-
-  // Sync volume of player A
-  useEffect(() => {
-    if (playerRefA.current && typeof playerRefA.current.setVolume === "function") {
-      playerRefA.current.setVolume(volA);
-    }
-  }, [volA]);
-
-  // Sync volume of player B
-  useEffect(() => {
-    if (playerRefB.current && typeof playerRefB.current.setVolume === "function") {
-      playerRefB.current.setVolume(volB);
-    }
-  }, [volB]);
-
-  // Set up synchronization channel
-  useEffect(() => {
-    const channel = new BroadcastChannel("youtube_dj_sync_channel");
-    channelRef.current = channel;
-
-    // Listen to Master Console commands
-    channel.onmessage = (event) => {
-      const { type, deckId, payload, track, time, volume, pitch } = event.data;
-
-      if (type === "LOAD") {
-        if (deckId === "A" && (playerType === "A" || playerType === "dual")) {
-          setTrackA(track);
-          setCurrentTimeA(0);
-          setDurationA(0);
-          initPlayer("A", track.youtubeId);
-        } else if (deckId === "B" && (playerType === "B" || playerType === "dual")) {
-          setTrackB(track);
-          setCurrentTimeB(0);
-          setDurationB(0);
-          initPlayer("B", track.youtubeId);
-        }
-      } else if (type === "PLAY") {
-        if (deckId === "A" && playerRefA.current) {
-          playerRefA.current.playVideo();
-          setIsPlayingA(true);
-        } else if (deckId === "B" && playerRefB.current) {
-          playerRefB.current.playVideo();
-          setIsPlayingB(true);
-        }
-      } else if (type === "PAUSE") {
-        if (deckId === "A" && playerRefA.current) {
-          playerRefA.current.pauseVideo();
-          setIsPlayingA(false);
-        } else if (deckId === "B" && playerRefB.current) {
-          playerRefB.current.pauseVideo();
-          setIsPlayingB(false);
-        }
-      } else if (type === "SEEK") {
-        if (deckId === "A" && playerRefA.current) {
-          playerRefA.current.seekTo(time, true);
-          setCurrentTimeA(time);
-        } else if (deckId === "B" && playerRefB.current) {
-          playerRefB.current.seekTo(time, true);
-          setCurrentTimeB(time);
-        }
-      } else if (type === "SET_VOLUME") {
-        if (deckId === "A") {
-          setVolA(volume);
-        } else if (deckId === "B") {
-          setVolB(volume);
-        }
-      } else if (type === "SET_PITCH") {
-        if (deckId === "A" && playerRefA.current) {
-          playerRefA.current.setPlaybackRate(calculatePlaybackRate(pitch));
-        } else if (deckId === "B" && playerRefB.current) {
-          playerRefB.current.setPlaybackRate(calculatePlaybackRate(pitch));
-        }
-      } else if (type === "SET_LOOP") {
-        const { active, start, end } = payload;
-        if (deckId === "A") {
-          setLoopA(active ? { active, start, end } : null);
-        } else if (deckId === "B") {
-          setLoopB(active ? { active, start, end } : null);
-        }
-      } else if (type === "EJECT") {
-        if (deckId === "A" && (playerType === "A" || playerType === "dual")) {
-          if (playerRefA.current && typeof playerRefA.current.stopVideo === "function") {
-            playerRefA.current.stopVideo();
-          }
-          setTrackA(null);
-          setIsPlayingA(false);
-          setCurrentTimeA(0);
-          setDurationA(0);
-        } else if (deckId === "B" && (playerType === "B" || playerType === "dual")) {
-          if (playerRefB.current && typeof playerRefB.current.stopVideo === "function") {
-            playerRefB.current.stopVideo();
-          }
-          setTrackB(null);
-          setIsPlayingB(false);
-          setCurrentTimeB(0);
-          setDurationB(0);
-        }
-      } else if (type === "PING") {
-        channel.postMessage({ type: "PONG", deckId: playerType === "dual" ? "dual" : playerType });
-      }
-    };
-
-    return () => {
-      channel.close();
-    };
-  }, [playerType]);
-
-  // Initialize YouTube frame inside external player
-  const initPlayer = (deckId: "A" | "B", videoId: string) => {
-    const containerId = `external-youtube-container-${deckId}`;
-
-    if (deckId === "A" && playerRefA.current) {
-      try {
-        playerRefA.current.loadVideoById({ videoId });
-        return;
-      } catch (e) {
-        console.error("Error reloading video inside Popout", e);
-      }
-    }
-
-    if (deckId === "B" && playerRefB.current) {
-      try {
-        playerRefB.current.loadVideoById({ videoId });
-        return;
-      } catch (e) {
-        console.error("Error reloading video inside Popout", e);
-      }
-    }
-
-    if (window.YT && window.YT.Player) {
-      const player = new window.YT.Player(containerId, {
-        videoId: videoId,
-        playerVars: {
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          rel: 0,
-          modestbranding: 1,
-          origin: window.location.origin
-        },
-        events: {
-          onReady: (event: any) => {
-            event.target.setVolume(deckId === "A" ? volA : volB);
-          },
-          onStateChange: (event: any) => {
-            const isPlaying = event.data === 1;
-            if (deckId === "A") {
-              setIsPlayingA(isPlaying);
-            } else {
-              setIsPlayingB(isPlaying);
-            }
-          },
-          onError: (event: any) => {
-            console.error(`YouTube player error on Popout Deck ${deckId}:`, event.data);
-            if (deckId === "A") setIsPlayingA(false);
-            else setIsPlayingB(false);
-          }
-        }
-      });
-
-      if (deckId === "A") {
-        playerRefA.current = player;
-      } else {
-        playerRefB.current = player;
-      }
-    }
-  };
-
-  // Broadcast current times and states back to the master console
-  useEffect(() => {
-    const interval = setInterval(() => {
-      // Handle Deck A updates
-      if (playerType === "A" || playerType === "dual") {
-        const player = playerRefA.current;
-        if (player && typeof player.getCurrentTime === "function") {
-          const t = player.getCurrentTime();
-          const d = player.getDuration() || 0;
-          setCurrentTimeA(t);
-          if (d > 0) setDurationA(d);
-
-          // Loop logic in Popout
-          if (loopA?.active && t >= loopA.end) {
-            player.seekTo(loopA.start, true);
-            setCurrentTimeA(loopA.start);
-          }
-
-          // Broadcast to Main Console
-          channelRef.current?.postMessage({
-            type: "PLAYER_STATE",
-            deckId: "A",
-            payload: {
-              isPlaying: isPlayingA,
-              currentTime: t,
-              duration: d
-            }
-          });
-        }
-      }
-
-      // Handle Deck B updates
-      if (playerType === "B" || playerType === "dual") {
-        const player = playerRefB.current;
-        if (player && typeof player.getCurrentTime === "function") {
-          const t = player.getCurrentTime();
-          const d = player.getDuration() || 0;
-          setCurrentTimeB(t);
-          if (d > 0) setDurationB(d);
-
-          // Loop logic in Popout
-          if (loopB?.active && t >= loopB.end) {
-            player.seekTo(loopB.start, true);
-            setCurrentTimeB(loopB.start);
-          }
-
-          // Broadcast to Main Console
-          channelRef.current?.postMessage({
-            type: "PLAYER_STATE",
-            deckId: "B",
-            payload: {
-              isPlaying: isPlayingB,
-              currentTime: t,
-              duration: d
-            }
-          });
-        }
-      }
-    }, 100);
-
-    return () => clearInterval(interval);
-  }, [playerType, loopA, loopB, isPlayingA, isPlayingB]);
-
-  // Request Document Fullscreen helper
-  const handleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch((err) => {
-        console.error(`Error requesting Fullscreen mode: ${err.message}`);
-      });
-    } else {
-      document.exitFullscreen();
-    }
-  };
-
-  // Format digital clock
-  const formatTime = (secs: number) => {
-    if (isNaN(secs)) return "00:00";
-    const min = Math.floor(secs / 60);
-    const sec = Math.floor(secs % 60);
-    return `${min.toString().padStart(2, "0")}:${sec.toString().padStart(2, "0")}`;
-  };
-
-  return (
-    <div className="min-h-dvh bg-black text-white flex flex-col justify-between relative overflow-hidden select-none font-sans" id="popout-root">
-      {/* Dynamic Grid for Dual/Single display */}
-      <div className={`flex-1 grid ${playerType === "dual" ? "grid-cols-1 md:grid-cols-2 h-screen" : "grid-cols-1 h-screen"} bg-zinc-950`} id="popout-grid">
-        {/* PLAYER A CONTAINER */}
-        {(playerType === "A" || playerType === "dual") && (
-          <div className="relative border-r border-zinc-900/40 flex items-center justify-center bg-black h-full overflow-hidden" id="popout-viewport-a">
-            {!trackA ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950 p-6 text-center z-10">
-                <Disc className="w-12 h-12 text-cyan-500/40 animate-spin" style={{ animationDuration: "6s" }} />
-                <span className="text-xs font-mono tracking-widest text-zinc-500 uppercase">PANTALLA RECEPTORA: DECK A</span>
-                <p className="text-[10px] text-zinc-600 font-mono">Cargue un video musical desde la consola principal para comenzar la transmisión.</p>
-              </div>
-            ) : (
-              <div className="w-full h-full" id="external-youtube-container-A" />
-            )}
-
-            {/* HUD OVERLAY DECK A */}
-            {isHudVisible && trackA && (
-              <div className="absolute bottom-4 left-4 right-4 bg-black/85 backdrop-blur-md rounded-xl p-3 border border-zinc-800/80 flex items-center justify-between z-20 pointer-events-none transition-opacity duration-300">
-                <div className="flex items-center gap-3">
-                  <div className="w-1.5 h-8 bg-cyan-500 rounded-full shadow-[0_0_8px_#06b6d4]" />
-                  <div>
-                    <span className="text-[9px] font-mono tracking-widest text-cyan-400 font-bold block">OUTPUT • DECK A</span>
-                    <span className="text-xs font-bold font-sans text-zinc-100 line-clamp-1">{trackA.title}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4 text-right font-mono text-xs">
-                  <div>
-                    <span className="text-[8px] text-zinc-500 block">TIME / DUR</span>
-                    <span className="text-zinc-200 font-semibold">{formatTime(currentTimeA)} / {formatTime(durationA)}</span>
-                  </div>
-                  <div>
-                    <span className="text-[8px] text-zinc-500 block">BASE BPM</span>
-                    <span className="text-cyan-400 font-black">{trackA.bpm} BPM</span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* PLAYER B CONTAINER */}
-        {(playerType === "B" || playerType === "dual") && (
-          <div className="relative flex items-center justify-center bg-black h-full overflow-hidden" id="popout-viewport-b">
-            {!trackB ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950 p-6 text-center z-10">
-                <Disc className="w-12 h-12 text-orange-500/40 animate-spin" style={{ animationDuration: "6s" }} />
-                <span className="text-xs font-mono tracking-widest text-zinc-500 uppercase">PANTALLA RECEPTORA: DECK B</span>
-                <p className="text-[10px] text-zinc-600 font-mono">Cargue un video musical desde la consola principal para comenzar la transmisión.</p>
-              </div>
-            ) : (
-              <div className="w-full h-full" id="external-youtube-container-B" />
-            )}
-
-            {/* HUD OVERLAY DECK B */}
-            {isHudVisible && trackB && (
-              <div className="absolute bottom-4 left-4 right-4 bg-black/85 backdrop-blur-md rounded-xl p-3 border border-zinc-800/80 flex items-center justify-between z-20 pointer-events-none transition-opacity duration-300">
-                <div className="flex items-center gap-3">
-                  <div className="w-1.5 h-8 bg-orange-500 rounded-full shadow-[0_0_8px_#f97316]" />
-                  <div>
-                    <span className="text-[9px] font-mono tracking-widest text-orange-400 font-bold block">OUTPUT • DECK B</span>
-                    <span className="text-xs font-bold font-sans text-zinc-100 line-clamp-1">{trackB.title}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4 text-right font-mono text-xs">
-                  <div>
-                    <span className="text-[8px] text-zinc-500 block">TIME / DUR</span>
-                    <span className="text-zinc-200 font-semibold">{formatTime(currentTimeB)} / {formatTime(durationB)}</span>
-                  </div>
-                  <div>
-                    <span className="text-[8px] text-zinc-500 block">BASE BPM</span>
-                    <span className="text-orange-400 font-black">{trackB.bpm} BPM</span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* FLOATING ACTION CONTROL BAR (HOVER TRIGGERED ON THE VERY BOTTOM) */}
-      <div className="absolute top-4 right-4 z-40 flex items-center gap-2">
-        <button
-          onClick={() => setIsHudVisible(!isHudVisible)}
-          className="p-2 bg-black/70 hover:bg-black/90 rounded-lg border border-zinc-800 text-zinc-400 hover:text-white transition flex items-center justify-center"
-          title="Alternar HUD / Datos"
-        >
-          {isHudVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-        </button>
-        <button
-          onClick={handleFullscreen}
-          className="px-3 py-1 bg-black/70 hover:bg-black/90 rounded-lg border border-zinc-800 text-xs font-mono font-bold text-zinc-400 hover:text-white transition"
-          title="Pantalla Completa"
-        >
-          FULLSCREEN 📺
-        </button>
-      </div>
-
-      {!isApiReady && (
-        <div className="absolute inset-0 bg-black/95 z-50 flex flex-col items-center justify-center gap-3">
-          <Disc className="w-12 h-12 text-cyan-400 animate-spin" />
-          <span className="text-xs font-mono tracking-wider text-zinc-500 uppercase">Cargando módulos de renderizado...</span>
-        </div>
-      )}
-    </div>
-  );
 }
 
 // =========================================================================
@@ -567,9 +137,10 @@ export default function App() {
   // Multi-Screen Control Modes
   const [screenModeA, setScreenModeA] = useState<'local' | 'external'>('local');
   const [screenModeB, setScreenModeB] = useState<'local' | 'external'>('local');
-  const popoutConnectedRef = useRef<{ A: boolean; B: boolean }>({ A: false, B: false });
-  const [popoutNoticeA, setPopoutNoticeA] = useState<string | null>(null);
-  const [popoutNoticeB, setPopoutNoticeB] = useState<string | null>(null);
+  const [popoutNotice, setPopoutNotice] = useState<string | null>(null);
+  const popoutTimerRef = useRef<number | undefined>(undefined); // waiting for a new screen to answer
+  const popoutClosedTimersRef = useRef<{ A?: number; B?: number }>({});
+  const popoutMessageRef = useRef<(data: any) => void>(() => {});
 
   // Time / Duration states mirrored from external player (if screenMode is external)
   const [currentTimeA, setCurrentTimeA] = useState(0);
@@ -583,7 +154,7 @@ export default function App() {
   const ytPlayersRef = useRef<{ A: any; B: any }>({ A: null, B: null }); // kept while a deck plays local music
   // Requests made before a YouTube player finished starting up, applied in its onReady
   const pendingPlayRef = useRef({ A: false, B: false });
-  const pendingLoadRef = useRef<Record<"A" | "B", { videoId: string; cueOnly: boolean } | null>>({ A: null, B: null });
+  const pendingLoadRef = useRef<Record<"A" | "B", { videoId: string; startSeconds: number } | null>>({ A: null, B: null });
   // Latest values for timers, which would otherwise see the state from when they were created
   const liveRef = useRef({ playing: { A: false, B: false }, mode: { A: "local", B: "local" } });
   liveRef.current = {
@@ -720,7 +291,8 @@ export default function App() {
     if (!audioEl || files.length === 0) return;
 
     // Local Blob URLs don't survive in a popped-out window — force the deck back to local screen mode
-    if (deck === "A") setScreenModeA("local"); else setScreenModeB("local");
+    if (liveRef.current.mode[deck] === "external") broadcastMessage({ type: "EJECT", deckId: deck });
+    setDeckMode(deck, "local");
     if (deck === "A") setVideoErrorA(false); else setVideoErrorB(false);
 
     // Tear down whatever was previously loaded on this deck (YT player or prior local files)
@@ -775,115 +347,130 @@ export default function App() {
     }
   };
 
-  // Broadcast channel initialization and listener
+  const setDeckMode = (deck: "A" | "B", mode: "local" | "external") => {
+    liveRef.current.mode[deck] = mode; // effective immediately for player events and timers
+    (deck === "A" ? setScreenModeA : setScreenModeB)(mode);
+  };
+
+  const showPopoutNotice = (message: string) => {
+    setPopoutNotice(message);
+    window.setTimeout(() => setPopoutNotice(null), 8000);
+  };
+
+  const sendLoadToPopout = (deck: "A" | "B", track: DJTrack, time: number, play: boolean) => {
+    broadcastMessage({
+      type: "LOAD",
+      deckId: deck,
+      track,
+      time,
+      play,
+      volume: calculateEffectiveVolume(deck, crossfader, deck === "A" ? volA : volB, masterVolume),
+      pitch: deck === "A" ? pitchA : pitchB,
+    });
+  };
+
+  // Opens a pop-out screen. The decks keep playing here until that screen says it is READY,
+  // so a blocked or slow window never leaves a deck silent.
+  const openPopout = (screen: "A" | "B" | "dual") => {
+    const popup = window.open(
+      `${window.location.origin}${window.location.pathname}?player=${screen}`,
+      `dj_player_${screen}`,
+      screen === "dual" ? "width=1200,height=600" : "width=800,height=520"
+    );
+    window.clearTimeout(popoutTimerRef.current);
+    if (!popup) {
+      showPopoutNotice("El navegador bloqueó la ventana. Permite las ventanas emergentes para esta página e inténtalo de nuevo.");
+      return;
+    }
+    popoutTimerRef.current = window.setTimeout(() => {
+      showPopoutNotice("La pantalla externa no respondió. Los decks siguen sonando en la consola.");
+    }, 15000);
+  };
+
+  // A screen is ready: hand the deck over with its track, position, volume and play state
+  const connectPopout = (deck: "A" | "B") => {
+    window.clearTimeout(popoutTimerRef.current);
+    window.clearTimeout(popoutClosedTimersRef.current[deck]);
+    const track = deck === "A" ? trackA : trackB;
+    if (track?.isLocalFile) return; // local files only exist in this window
+
+    const playing = liveRef.current.playing[deck] || pendingPlayRef.current[deck];
+    const time = getDeckProgress(deck).time || (deck === "A" ? currentTimeA : currentTimeB);
+    if (liveRef.current.mode[deck] === "local") {
+      setDeckMode(deck, "external");
+      pendingPlayRef.current[deck] = false;
+      const player = playersRef.current[deck];
+      if (typeof player?.pauseVideo === "function") player.pauseVideo();
+    }
+    if (track) {
+      (deck === "A" ? setCurrentTimeA : setCurrentTimeB)(time);
+      sendLoadToPopout(deck, track, time, playing);
+    }
+  };
+
+  // Brings a deck back to the console and carries on from the same point
+  const returnToConsole = (deck: "A" | "B", playing = liveRef.current.playing[deck]) => {
+    if (liveRef.current.mode[deck] === "local") return;
+    const track = deck === "A" ? trackA : trackB;
+    broadcastMessage({ type: "EJECT", deckId: deck });
+    setDeckMode(deck, "local");
+    if (track) {
+      initYTPlayer(deck, track.youtubeId, !playing, deck === "A" ? currentTimeA : currentTimeB);
+      if (playing) startDeck(deck);
+    }
+  };
+
+  const handlePopoutMessage = (data: any) => {
+    const deck = data.deckId as "A" | "B";
+    if (data.type === "READY") {
+      connectPopout(deck);
+      return;
+    }
+    if (!["PLAYER_STATE", "ERROR", "CLOSED"].includes(data.type) || liveRef.current.mode[deck] !== "external") return;
+
+    const track = deck === "A" ? trackA : trackB;
+    if (data.type === "PLAYER_STATE") {
+      if (data.payload.trackId !== track?.id) return; // still reporting the previous track
+      (deck === "A" ? setIsPlayingA : setIsPlayingB)(data.payload.isPlaying);
+      (deck === "A" ? setCurrentTimeA : setCurrentTimeB)(data.payload.currentTime);
+      (deck === "A" ? setDurationA : setDurationB)(data.payload.duration);
+    } else if (data.type === "ERROR") {
+      if (data.trackId !== track?.id) return;
+      (deck === "A" ? setVideoErrorA : setVideoErrorB)(true);
+      (deck === "A" ? setIsPlayingA : setIsPlayingB)(false);
+      autoDjErrorRef.current(deck);
+    } else {
+      // Closed, or just reloading: a reload announces itself again within a moment
+      // The screen knows best whether it was playing; its last PLAYER_STATE may be older
+      liveRef.current.playing[deck] = data.playing;
+      (deck === "A" ? setIsPlayingA : setIsPlayingB)(data.playing);
+      window.clearTimeout(popoutClosedTimersRef.current[deck]);
+      popoutClosedTimersRef.current[deck] = window.setTimeout(() => returnToConsoleRef.current(deck, data.playing), 1200);
+    }
+  };
+
+  // Always call the latest render's handlers; the channel itself stays open so no message is lost
+  const returnToConsoleRef = useRef(returnToConsole);
   useEffect(() => {
-    const channel = new BroadcastChannel("youtube_dj_sync_channel");
+    popoutMessageRef.current = handlePopoutMessage;
+    returnToConsoleRef.current = returnToConsole;
+  });
+
+  useEffect(() => {
+    const channel = new BroadcastChannel(SYNC_CHANNEL);
     channelRef.current = channel;
-
-    channel.onmessage = (event) => {
-      const { type, deckId, payload } = event.data;
-
-      if (type === "PLAYER_STATE") {
-        if (deckId === "A" && screenModeA === "external") {
-          setIsPlayingA(payload.isPlaying);
-          setCurrentTimeA(payload.currentTime);
-          setDurationA(payload.duration);
-        } else if (deckId === "B" && screenModeB === "external") {
-          setIsPlayingB(payload.isPlaying);
-          setCurrentTimeB(payload.currentTime);
-          setDurationB(payload.duration);
-        }
-      } else if (type === "PONG") {
-        console.log(`Popout connection verified for Deck: ${deckId}`);
-        if (deckId === "A" || deckId === "dual") popoutConnectedRef.current.A = true;
-        if (deckId === "B" || deckId === "dual") popoutConnectedRef.current.B = true;
-      }
-    };
-
-    // Ping existing screens to announce ourselves
-    setTimeout(() => {
-      broadcastMessage({ type: "PING" });
-    }, 500);
-
-    return () => {
-      channel.close();
-    };
-  }, [screenModeA, screenModeB]);
-
-  // Safety net: if a deck is switched to "external" but no pop-out window answers the PING
-  // within a few seconds (blocked pop-up, closed window, etc.), it would otherwise stay stuck
-  // showing the dark "external screen" placeholder forever with no real playback. Fall back to
-  // local/console mode automatically instead.
-  useEffect(() => {
-    if (screenModeA !== "external") return;
-    popoutConnectedRef.current.A = false;
-    const timeout = window.setTimeout(() => {
-      if (!popoutConnectedRef.current.A) {
-        setScreenModeA("local");
-        setPopoutNoticeA("No se detectó la ventana pop-out — Deck A volvió a modo CONSOLA.");
-        window.setTimeout(() => setPopoutNoticeA(null), 5000);
-      }
-    }, 4000);
-    return () => window.clearTimeout(timeout);
-  }, [screenModeA]);
+    channel.onmessage = (event) => popoutMessageRef.current(event.data);
+    channel.postMessage({ type: "PING" }); // screens left open from before a reload answer READY
+    return () => channel.close();
+  }, []);
 
   useEffect(() => {
-    if (screenModeB !== "external") return;
-    popoutConnectedRef.current.B = false;
-    const timeout = window.setTimeout(() => {
-      if (!popoutConnectedRef.current.B) {
-        setScreenModeB("local");
-        setPopoutNoticeB("No se detectó la ventana pop-out — Deck B volvió a modo CONSOLA.");
-        window.setTimeout(() => setPopoutNoticeB(null), 5000);
-      }
-    }, 4000);
-    return () => window.clearTimeout(timeout);
-  }, [screenModeB]);
-
-  // Handle cross-sync between local and external modes dynamically
-  useEffect(() => {
-    if (screenModeA === "external" && trackA) {
-      broadcastMessage({ type: "LOAD", deckId: "A", track: trackA });
-      if (isPlayingA) {
-        broadcastMessage({ type: "PLAY", deckId: "A" });
-      }
-      if (playersRef.current.A && typeof playersRef.current.A.pauseVideo === "function") {
-        playersRef.current.A.pauseVideo();
-      }
-    } else if (screenModeA === "local" && trackA && !trackA.isLocalFile) {
-      initYTPlayer("A", trackA.youtubeId);
-      setTimeout(() => {
-        if (playersRef.current.A && typeof playersRef.current.A.seekTo === "function") {
-          playersRef.current.A.seekTo(currentTimeA, true);
-          if (isPlayingA) {
-            playersRef.current.A.playVideo();
-          }
-        }
-      }, 800);
-    }
-  }, [screenModeA]);
+    if (screenModeA === "external") broadcastMessage({ type: "SET_PITCH", deckId: "A", pitch: pitchA });
+  }, [pitchA, screenModeA]);
 
   useEffect(() => {
-    if (screenModeB === "external" && trackB) {
-      broadcastMessage({ type: "LOAD", deckId: "B", track: trackB });
-      if (isPlayingB) {
-        broadcastMessage({ type: "PLAY", deckId: "B" });
-      }
-      if (playersRef.current.B && typeof playersRef.current.B.pauseVideo === "function") {
-        playersRef.current.B.pauseVideo();
-      }
-    } else if (screenModeB === "local" && trackB && !trackB.isLocalFile) {
-      initYTPlayer("B", trackB.youtubeId);
-      setTimeout(() => {
-        if (playersRef.current.B && typeof playersRef.current.B.seekTo === "function") {
-          playersRef.current.B.seekTo(currentTimeB, true);
-          if (isPlayingB) {
-            playersRef.current.B.playVideo();
-          }
-        }
-      }, 800);
-    }
-  }, [screenModeB]);
+    if (screenModeB === "external") broadcastMessage({ type: "SET_PITCH", deckId: "B", pitch: pitchB });
+  }, [pitchB, screenModeB]);
 
   // Sync Effective Volumes to YouTube players when anything changes
   const updateVolumes = () => {
@@ -1100,8 +687,7 @@ export default function App() {
   // Starts a deck (never toggles), waiting for its player if it is still loading
   const startDeck = (deck: "A" | "B") => {
     if (liveRef.current.mode[deck] === "external") {
-      broadcastMessage({ type: "PLAY", deckId: deck });
-      (deck === "A" ? setIsPlayingA : setIsPlayingB)(true);
+      broadcastMessage({ type: "PLAY", deckId: deck }); // isPlaying follows from PLAYER_STATE
       return;
     }
     const player = playersRef.current[deck];
@@ -1126,9 +712,7 @@ export default function App() {
         }
         setTimeout(() => initYTPlayer("A", track.youtubeId, cueOnly), 150);
       } else {
-        setTimeout(() => {
-          broadcastMessage({ type: "LOAD", deckId: "A", track });
-        }, 150);
+        sendLoadToPopout("A", track, 0, !cueOnly);
       }
     } else {
       setTrackB(track);
@@ -1143,14 +727,12 @@ export default function App() {
         }
         setTimeout(() => initYTPlayer("B", track.youtubeId, cueOnly), 150);
       } else {
-        setTimeout(() => {
-          broadcastMessage({ type: "LOAD", deckId: "B", track });
-        }, 150);
+        sendLoadToPopout("B", track, 0, !cueOnly);
       }
     }
   };
 
-  const initYTPlayer = (deckId: "A" | "B", videoId: string, cueOnly = false) => {
+  const initYTPlayer = (deckId: "A" | "B", videoId: string, cueOnly = false, startSeconds = 0) => {
     const containerId = `youtube-player-container-${deckId}`;
 
     if (playersRef.current[deckId]?.__isLocalAudio) {
@@ -1162,11 +744,11 @@ export default function App() {
     const existing = playersRef.current[deckId];
     if (existing) {
       if (typeof existing.loadVideoById !== "function") {
-        pendingLoadRef.current[deckId] = { videoId, cueOnly }; // still starting up; onReady picks it up
+        pendingLoadRef.current[deckId] = { videoId, startSeconds }; // still starting up; onReady picks it up
       } else if (cueOnly) {
-        existing.cueVideoById({ videoId, startSeconds: 0 });
+        existing.cueVideoById({ videoId, startSeconds });
       } else {
-        existing.loadVideoById({ videoId, startSeconds: 0 });
+        existing.loadVideoById({ videoId, startSeconds });
       }
       return;
     }
@@ -1180,6 +762,7 @@ export default function App() {
           fs: 0,              // Hide fullscreen button
           rel: 0,             // Prevent suggestions at end
           modestbranding: 1,  // Clean branding
+          start: Math.floor(startSeconds),
           origin: window.location.origin
         },
         events: {
@@ -1197,14 +780,15 @@ export default function App() {
 
             const pendingLoad = pendingLoadRef.current[deckId];
             pendingLoadRef.current[deckId] = null;
-            if (pendingLoad) event.target.cueVideoById({ videoId: pendingLoad.videoId, startSeconds: 0 });
+            if (pendingLoad) event.target.cueVideoById(pendingLoad);
             if (pendingPlayRef.current[deckId]) {
               pendingPlayRef.current[deckId] = false;
               event.target.playVideo();
             }
           },
           onStateChange: (event: any) => {
-            if (playersRef.current[deckId]?.__isLocalAudio) return; // deck now belongs to local music
+            // Deck now belongs to local music or to a pop-out screen
+            if (playersRef.current[deckId]?.__isLocalAudio || liveRef.current.mode[deckId] === "external") return;
             // State: 1 = PLAYING, 2 = PAUSED, 0 = ENDED
             if (event.data === 1) {
               if (deckId === "A") setIsPlayingA(true);
@@ -1222,6 +806,7 @@ export default function App() {
           // with no feedback and no recovery — this is what was showing up as "the screen goes
           // black" when Auto DJ happened to pick a track that can't be embedded.
           onError: (event: any) => {
+            if (liveRef.current.mode[deckId] === "external") return; // the screen reports its own errors
             console.error(`YouTube player error on Deck ${deckId}:`, event.data);
             if (deckId === "A") { setVideoErrorA(true); setIsPlayingA(false); }
             else { setVideoErrorB(true); setIsPlayingB(false); }
@@ -1973,9 +1558,7 @@ export default function App() {
           
           <button
             type="button"
-            onClick={() => {
-              window.open(`${window.location.origin}${window.location.pathname}?player=dual`, 'dj_player_dual', 'width=1200,height=600');
-            }}
+            onClick={() => openPopout("dual")}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-zinc-850 text-xs font-mono font-bold rounded-lg border border-zinc-800 text-zinc-300 hover:text-white transition shadow-sm"
             title="Abrir pantalla doble (A+B) para proyectores/televisores"
           >
@@ -2067,13 +1650,12 @@ export default function App() {
             )}
 
             {/* Pop-out connection notices */}
-            {(popoutNoticeA || popoutNoticeB) && (
+            {popoutNotice && (
               <div
                 className="flex flex-col gap-1 bg-amber-950/30 border border-amber-700/40 rounded-xl px-4 py-2.5 text-xs font-mono text-amber-400"
                 id="popout-notice-bar"
               >
-                {popoutNoticeA && <span>{popoutNoticeA}</span>}
-                {popoutNoticeB && <span>{popoutNoticeB}</span>}
+                <span>{popoutNotice}</span>
               </div>
             )}
 
@@ -2107,7 +1689,7 @@ export default function App() {
                   otherDeckBpm={bpmB}
                   playerRef={{ current: playersRef.current.A }}
                   screenMode={screenModeA}
-                  setScreenMode={setScreenModeA}
+                  setScreenMode={(mode) => (mode === "external" ? openPopout("A") : returnToConsole("A"))}
                   externalCurrentTime={currentTimeA}
                   externalDuration={durationA}
                   onSeek={(time) => handleSeek("A", time)}
@@ -2189,7 +1771,7 @@ export default function App() {
                   otherDeckBpm={bpmA}
                   playerRef={{ current: playersRef.current.B }}
                   screenMode={screenModeB}
-                  setScreenMode={setScreenModeB}
+                  setScreenMode={(mode) => (mode === "external" ? openPopout("B") : returnToConsole("B"))}
                   externalCurrentTime={currentTimeB}
                   externalDuration={durationB}
                   onSeek={(time) => handleSeek("B", time)}

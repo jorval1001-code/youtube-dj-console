@@ -401,10 +401,7 @@ export const Deck: React.FC<DeckProps> = ({
             <button
               type="button"
               disabled={!!track?.isLocalFile}
-              onClick={() => {
-                setScreenMode('external');
-                window.open(`${window.location.origin}${window.location.pathname}?player=${id}`, `dj_player_${id}`, 'width=800,height=450');
-              }}
+              onClick={() => setScreenMode('external')}
               className={`px-1.5 py-0.5 rounded transition-all font-bold flex items-center gap-0.5 ${
                 track?.isLocalFile
                   ? 'text-zinc-700 cursor-not-allowed'
@@ -529,17 +526,15 @@ export const Deck: React.FC<DeckProps> = ({
               </div>
               <div className="text-[9px] text-zinc-400 font-mono tracking-wider uppercase font-bold flex items-center gap-1">
                 <span className={`w-1.5 h-1.5 rounded-full ${isPlaying ? 'bg-green-500 animate-pulse' : 'bg-zinc-600'}`} />
-                PANTALLA EXTERNA v2
+                EN PANTALLA EXTERNA
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  window.open(`${window.location.origin}${window.location.pathname}?player=${id}`, `dj_player_${id}`, 'width=800,height=450');
-                }}
+                onClick={() => setScreenMode('external')}
                 className={`mt-2.5 px-2 py-0.5 text-[8px] font-mono border rounded tracking-wider uppercase transition flex items-center gap-0.5 ${themeClass} hover:opacity-80`}
               >
                 <ArrowUpRight className="w-2.5 h-2.5" />
-                FORZAR POP-OUT
+                REABRIR VENTANA
               </button>
             </div>
           )}
