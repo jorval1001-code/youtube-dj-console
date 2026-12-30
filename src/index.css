@@ -45,3 +45,11 @@ body {
   min-height: 100dvh;
 }
 
+
+/* Android TV app: one window only, and no nested scroll areas (hard to use with a remote) */
+.tv .hide-on-tv {
+  display: none !important;
+}
+.tv .tv-no-inner-scroll {
+  max-height: none;
+}

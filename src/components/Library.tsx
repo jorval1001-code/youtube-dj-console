@@ -190,7 +190,7 @@ export const Library: React.FC<LibraryProps> = ({
           </div>
 
           {/* Table Container */}
-          <div className="bg-zinc-950 rounded-xl border border-zinc-800 shadow-inner overflow-hidden max-h-72 overflow-y-auto">
+          <div className="bg-zinc-950 rounded-xl border border-zinc-800 shadow-inner overflow-hidden max-h-72 overflow-y-auto tv-no-inner-scroll">
             <table className="w-full text-left border-collapse font-mono text-xs text-zinc-400">
               <thead>
                 <tr className="border-b border-zinc-900 bg-zinc-900/40 text-[9px] tracking-widest text-zinc-500 font-bold uppercase select-none">

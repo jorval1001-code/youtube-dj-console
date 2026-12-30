@@ -385,7 +385,7 @@ export const Deck: React.FC<DeckProps> = ({
           </div>
           
           {/* Dual-screen switcher layout */}
-          <div className="flex items-center bg-zinc-950 p-0.5 rounded-lg border border-zinc-800 text-[9px] font-mono select-none">
+          <div className="hide-on-tv flex items-center bg-zinc-950 p-0.5 rounded-lg border border-zinc-800 text-[9px] font-mono select-none">
             <button
               type="button"
               onClick={() => setScreenMode('local')}

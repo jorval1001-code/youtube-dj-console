@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio } from "lucide-react";
+import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
 import { PRESET_TRACKS } from "./data/tracks";
 import { Deck } from "./components/Deck";
@@ -1559,12 +1559,23 @@ export default function App() {
           <button
             type="button"
             onClick={() => openPopout("dual")}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-zinc-850 text-xs font-mono font-bold rounded-lg border border-zinc-800 text-zinc-300 hover:text-white transition shadow-sm"
+            className="hide-on-tv flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-zinc-850 text-xs font-mono font-bold rounded-lg border border-zinc-800 text-zinc-300 hover:text-white transition shadow-sm"
             title="Abrir pantalla doble (A+B) para proyectores/televisores"
           >
             <Monitor className="w-3.5 h-3.5 text-cyan-400" />
             PANTALLA DUAL (A+B) ↗
           </button>
+
+          <a
+            href="/tv/"
+            className="hide-on-tv flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 text-xs font-mono font-bold rounded-lg border border-zinc-800 text-zinc-300 hover:text-white transition shadow-sm"
+            title="Descargar la app para Android TV"
+            target="_blank"
+            rel="noopener"
+          >
+            <Tv className="w-3.5 h-3.5 text-cyan-400" />
+            APP PARA TV
+          </a>
 
           <button
             type="button"
