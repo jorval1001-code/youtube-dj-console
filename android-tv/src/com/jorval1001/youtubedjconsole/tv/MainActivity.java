@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private RemotePointer pointer;
+    private Updater updater;
     private ValueCallback<Uri[]> fileCallback;
     private long lastBack;
 
@@ -108,6 +109,8 @@ public class MainActivity extends Activity {
                     .show();
         }
         web.loadUrl(HOME);
+        updater = new Updater(this, HOME);
+        updater.check();
     }
 
     private void showOffline() {
@@ -176,6 +179,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        updater.close();
         ((FrameLayout) web.getParent()).removeView(web);
         web.destroy();
         super.onDestroy();

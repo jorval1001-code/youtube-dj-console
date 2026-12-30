@@ -31,4 +31,9 @@ java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 21 --lib "
 "$BT/zipalign.exe" -f 4 build/base.apk build/aligned.apk
 java -jar "$BT/lib/apksigner.jar" sign --ks "$KEYS/tv.keystore" --ks-pass "file:$KEYS/tv.password" --out ../public/$APK build/aligned.apk
 rm -f ../public/$APK.idsig
+# Installed TV apps read this file to know that there is a newer version
+if [ "$APP" = tv ]; then
+  sed -nE 's/.*android:(versionCode|versionName)="([^"]+)".*/\1 \2/p' AndroidManifest.xml |
+    awk '{ v[$1] = $2 } END { printf "{\"versionCode\": %d, \"versionName\": \"%s\"}\n", v["versionCode"], v["versionName"] }' > ../public/tv.json
+fi
 echo "OK public/$APK"
