@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Smartphone, Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
 import { Deck } from "./components/Deck";
@@ -11,16 +11,17 @@ import { IS_TV } from "./tv";
 import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
 import { BraveLink } from "./components/BraveLink";
+import { FullscreenButton } from "./components/FullscreenButton";
 import { setBusy } from "./update";
 import { HolidayGreeting, HolidayLights, SantaHat, Snow } from "./components/Holiday";
-import { MusicSearch, findSaved, isSimilar, shuffle } from "./savedList";
+import { ALL_GENRES, MusicSearch, findSaved, isOfGenre, isSimilar, shuffle } from "./savedList";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
 const MAX_HISTORY_ENTRIES = 60;
 const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
 const LS_ORDER_KEY = "ytdj_library_order"; // set once the library has been put oldest first
 const LS_PLAYED_KEY = "ytdj_played_tracks";
-const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides"; // written by the library
+const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides";
 const PLAYED_AFTER_MS = 10000; // a song joins the saved list after sounding this long
 const MAX_AI_TRACKS = 200;
 const AI_TRACK_REFRESH_MS = 24 * 60 * 60 * 1000;
@@ -132,7 +133,20 @@ export default function App({ profileName }: { profileName: string }) {
       return [];
     }
   });
-  const libraryTracks = customTracks;
+  // Genres corrected by the DJ in the track table, by track id
+  const [genreOverrides, setGenreOverrides] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(localStorage.getItem(profileKey(LS_GENRE_OVERRIDES_KEY)) || "{}"); } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(profileKey(LS_GENRE_OVERRIDES_KEY), JSON.stringify(genreOverrides)); } catch {}
+  }, [genreOverrides]);
+  const libraryTracks = useMemo(
+    () => customTracks.map((t) => (genreOverrides[t.id] === undefined ? t : { ...t, genre: genreOverrides[t.id] })),
+    [customTracks, genreOverrides]
+  );
+  // Genre chosen in the library: what the list shows and what Auto DJ plays
+  const [selectedGenre, setSelectedGenre] = useState(ALL_GENRES);
+  const isWanted = (t: DJTrack) => isOfGenre(t, selectedGenre);
 
   useEffect(() => {
     try {
@@ -202,7 +216,8 @@ export default function App({ profileName }: { profileName: string }) {
   const autoDjTickRef = useRef<() => void>(() => {});
   const autoDjErrorRef = useRef<(deck: "A" | "B") => void>(() => {});
   // Track the DJ chose as next while Auto DJ is on. `cued` = already loaded on the free deck.
-  const autoDjQueuedRef = useRef<{ track: DJTrack; cued: boolean } | null>(null);
+  // `isAutomatic` = picked by Auto DJ, not by the DJ.
+  const autoDjQueuedRef = useRef<{ track: DJTrack; cued: boolean; isAutomatic?: boolean } | null>(null);
 
   const AUTO_DJ_LEAD_SECONDS = 20; // start transition when this many seconds remain
   const AUTO_DJ_CROSSFADE_MS = 8000; // duration of the automatic crossfade
@@ -1122,7 +1137,9 @@ export default function App({ profileName }: { profileName: string }) {
 
   // Adds the music the AI found to the library and, if asked, plays it
   const applyFoundMusic = (music: { tracks: DJTrack[]; play: boolean; deck: "A" | "B" | null }) => {
-    if (music.tracks.length > 0) playMusic(addToLibrary(music.tracks), music);
+    if (music.tracks.length === 0) return;
+    if (music.play && !music.deck) setSelectedGenre(ALL_GENRES); // the latest request wins over the genre chosen before
+    playMusic(addToLibrary(music.tracks), music);
   };
 
   const addToLibrary = (found: DJTrack[]) => {
@@ -1204,18 +1221,15 @@ export default function App({ profileName }: { profileName: string }) {
   const [aiQuestions, setAiQuestions] = useState<{ prompt: string; search: MusicSearch; tracks: DJTrack[] }[]>([]);
 
   const savedFor = (search: MusicSearch, includeOnDecks = search.count === 1) => {
-    let genres: Record<string, string> = {};
-    try { genres = JSON.parse(localStorage.getItem(profileKey(LS_GENRE_OVERRIDES_KEY)) || "{}"); } catch {}
     const onDecks = [trackA?.id, trackB?.id];
     return findSaved(
-      savedTracks
-        .filter((t) => includeOnDecks || !onDecks.includes(t.id))
-        .map((t) => ({ ...t, genre: genres[t.id] ?? t.genre })),
+      savedTracks.filter((t) => includeOnDecks || !onDecks.includes(t.id)),
       search.match
     );
   };
 
   const playSaved = (tracks: DJTrack[], search?: MusicSearch) => {
+    if (search && !search.deck) setSelectedGenre(ALL_GENRES);
     showAiToast(tracks.length === 1 ? `De tu lista guardada: ${tracks[0].title}` : `Sonando ${tracks.length} temas de tu lista guardada.`);
     playMusic(tracks, { play: search?.count === 1 ? search.play : true, deck: search?.deck ?? null });
   };
@@ -1499,21 +1513,26 @@ export default function App({ profileName }: { profileName: string }) {
   const pickNextAutoDjTrack = (leadTrack: DJTrack, acceptAny: boolean): DJTrack | null => {
     while (autoDjPlaylistRef.current.length > 0) {
       const next = autoDjPlaylistRef.current.shift()!;
-      if (isAvailable(next, leadTrack)) return next;
+      if (isWanted(next) && isAvailable(next, leadTrack)) return next;
     }
+
+    // With a genre chosen, only its songs count, unless there is nothing of it that can be played
+    const isPlayable = (t: DJTrack) => isWanted(t) && !autoDjFailedIdsRef.current.has(t.id);
+    const hasGenre = selectedGenre !== ALL_GENRES && [leadTrack, ...libraryTracks].some(isPlayable);
+    const pool = hasGenre ? libraryTracks.filter(isWanted) : libraryTracks;
 
     const distance = (t: DJTrack) =>
       (t.bpm && leadTrack.bpm ? Math.abs(t.bpm - leadTrack.bpm) : 10) + (isSimilar(t, leadTrack) ? 0 : 12);
     const position = libraryTracks.findIndex((t) => t.id === leadTrack.id);
     const fresh = [...libraryTracks.slice(position + 1), ...libraryTracks.slice(0, position + 1)] // from the one on air down
-      .filter((t) => isAvailable(t, leadTrack));
-    const similar = fresh.find((t) => isSimilar(t, leadTrack));
+      .filter((t) => pool.includes(t) && isAvailable(t, leadTrack));
+    const similar = fresh.find((t) => hasGenre || isSimilar(t, leadTrack));
     if (similar || !acceptAny) return similar ?? null;
     if (fresh.length > 0) return fresh.reduce((best, t) => (distance(t) < distance(best) ? t : best));
 
     // Everything was played: repeat the one that sounded longest ago
     const order = [...autoDjPlayedIdsRef.current];
-    return libraryTracks
+    return pool
       .filter((t) => t.id !== leadTrack.id && !autoDjFailedIdsRef.current.has(t.id))
       .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))[0] ?? null;
   };
@@ -1533,7 +1552,7 @@ export default function App({ profileName }: { profileName: string }) {
     // Something the DJ had already left there comes first
     const waiting = freeDeck === "A" ? trackA : trackB;
     const hasFailed = freeDeck === "A" ? videoErrorA : videoErrorB;
-    if (waiting && !hasFailed && waiting.id !== leadTrack.id && !liveRef.current.playing[freeDeck]) {
+    if (waiting && !hasFailed && isWanted(waiting) && waiting.id !== leadTrack.id && !liveRef.current.playing[freeDeck]) {
       autoDjQueuedRef.current = { track: waiting, cued: true };
       markAutoDjPlayed(waiting.id);
       announce(waiting);
@@ -1545,10 +1564,20 @@ export default function App({ profileName }: { profileName: string }) {
     const { pending, nextAt } = autoDjRefillRef.current;
     const next = pickNextAutoDjTrack(leadTrack, !pending && Date.now() < nextAt);
     if (!next) return;
-    autoDjQueuedRef.current = { track: next, cued: true };
+    autoDjQueuedRef.current = { track: next, cued: true, isAutomatic: true };
     markAutoDjPlayed(next.id);
     loadTrackToDeck(next, freeDeck, true);
     announce(next);
+  };
+
+  // A new genre changes what comes next. The song on air ends normally, and the DJ's own choice stays.
+  const selectGenre = (genre: string) => {
+    setSelectedGenre(genre);
+    const queued = autoDjQueuedRef.current;
+    if (!queued?.isAutomatic || autoDjTransitioningRef.current || isOfGenre(queued.track, genre)) return;
+    autoDjQueuedRef.current = null;
+    autoDjPlayedIdsRef.current.delete(queued.track.id); // it didn't sound
+    handleResetTrack(autoDjActiveDeckRef.current === "A" ? "B" : "A");
   };
 
   // When few similar songs are left, asks the AI for more of the same genre and tempo
@@ -1556,14 +1585,17 @@ export default function App({ profileName }: { profileName: string }) {
     const refill = autoDjRefillRef.current;
     if (refill.pending || Date.now() < refill.nextAt) return;
     const upcoming = new Set(
-      [...autoDjPlaylistRef.current, ...libraryTracks.filter((t) => isSimilar(t, leadTrack))]
-        .filter((t) => isAvailable(t, leadTrack))
+      [...autoDjPlaylistRef.current, ...libraryTracks.filter((t) => selectedGenre !== ALL_GENRES || isSimilar(t, leadTrack))]
+        .filter((t) => isWanted(t) && isAvailable(t, leadTrack))
         .map((t) => t.id)
     );
     if (upcoming.size >= AUTO_DJ_MIN_UPCOMING) return;
 
+    // With another genre on air, the example has to be a song of the chosen one
+    const wantedGenre = selectedGenre;
+    const example = isWanted(leadTrack) ? leadTrack : libraryTracks.find(isWanted) ?? leadTrack;
     refill.pending = true;
-    setAiPending((prev) => [...prev, `Más temas parecidos a ${leadTrack.title}`]);
+    setAiPending((prev) => [...prev, `Más temas parecidos a ${example.title}`]);
     aiQueueRef.current = aiQueueRef.current.then(async () => {
       try {
         if (!autoDjActiveDeckRef.current) return; // turned off meanwhile
@@ -1573,13 +1605,15 @@ export default function App({ profileName }: { profileName: string }) {
           .filter((t): t is DJTrack => !!t && t.id !== leadTrack.id)
           .slice(0, 12)
           .map((t) => `${t.title} - ${t.artist}`);
-        const { title, artist, genre, bpm } = leadTrack;
+        const { title, artist, bpm } = example;
+        const genre = wantedGenre === ALL_GENRES ? example.genre : wantedGenre;
         const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent } });
         setGeminiResponse(data);
         if (data.music?.error) throw new Error(data.music.error);
         const found: DJTrack[] = data.music.tracks.filter((t: DJTrack) => isAvailable(t, leadTrack));
         if (found.length === 0) throw new Error("La IA no encontró más temas parecidos por ahora.");
-        const tracks = addToLibrary(found);
+        // They were searched for that genre, whatever name the answer gives it
+        const tracks = addToLibrary(found.map((t) => (isOfGenre(t, wantedGenre) ? t : { ...t, genre: wantedGenre })));
         if (autoDjActiveDeckRef.current) autoDjPlaylistRef.current.push(...tracks);
         refill.nextAt = Date.now() + AUTO_DJ_REFILL_EVERY_MS;
         showAiToast(`La IA agregó ${tracks.length === 1 ? "1 tema parecido" : `${tracks.length} temas parecidos`} para que siga la música.`);
@@ -1796,7 +1830,7 @@ export default function App({ profileName }: { profileName: string }) {
   const loadAnyTrack = (deck: "A" | "B") => {
     const onDecks = [trackA?.id, trackB?.id];
     const unused = (tracks: DJTrack[]) => tracks.filter((t) => !onDecks.includes(t.id));
-    const options = unused(savedTracks).length > 0 ? unused(savedTracks) : unused(libraryTracks);
+    const options = [savedTracks.filter(isWanted), libraryTracks.filter(isWanted), libraryTracks].map(unused).find((t) => t.length > 0) ?? [];
     if (options.length > 0) handleLoadTrack(shuffle(options)[0], deck);
     else askWhatToPlay();
   };
@@ -1823,12 +1857,13 @@ export default function App({ profileName }: { profileName: string }) {
     autoDjFailedIdsRef.current.clear();
     if (isPlayingA) leadDeck = "A";
     else if (isPlayingB) leadDeck = "B";
-    else if (!firstTrack && trackA) leadDeck = "A";
-    else if (!firstTrack && trackB) leadDeck = "B";
+    else if (!firstTrack && trackA && isWanted(trackA)) leadDeck = "A";
+    else if (!firstTrack && trackB && isWanted(trackB)) leadDeck = "B";
 
     if (!leadDeck) {
       // Songs that already sounded are known to work
-      const starter = firstTrack ?? shuffle(savedTracks)[0] ?? shuffle(libraryTracks)[0];
+      const starter = firstTrack ?? shuffle(savedTracks.filter(isWanted))[0] ?? shuffle(libraryTracks.filter(isWanted))[0]
+        ?? shuffle(libraryTracks)[0];
       if (!starter) {
         askWhatToPlay();
         return;
@@ -1941,6 +1976,7 @@ export default function App({ profileName }: { profileName: string }) {
           </a>
 
           <BraveLink />
+          <FullscreenButton />
 
           <button
             type="button"
@@ -2328,7 +2364,14 @@ export default function App({ profileName }: { profileName: string }) {
                 customTracks={customTracks}
                 setCustomTracks={setCustomTracks}
                 savedTracks={savedTracks}
-                onPlaySaved={() => playSaved(savedTracks)}
+                onPlaySaved={() => {
+                  const ofGenre = savedTracks.filter(isWanted);
+                  playSaved(ofGenre.length > 0 ? ofGenre : savedTracks);
+                }}
+                selectedGenre={selectedGenre}
+                onSelectGenre={selectGenre}
+                genreOverrides={genreOverrides}
+                onEditGenre={(id, genre) => setGenreOverrides((prev) => ({ ...prev, [id]: genre }))}
                 onRemoveSaved={forgetPlayed}
                 liveDeck={isAutoDjOn ? autoDjActiveDeckRef.current : null}
                 currentTrackA={trackA}

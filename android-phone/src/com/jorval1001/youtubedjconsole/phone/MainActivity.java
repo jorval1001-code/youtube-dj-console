@@ -25,14 +25,14 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("¿Con qué navegador quieres usarla?")
-                .setMessage("DJ Console funciona con el navegador que ya tienes. También puedes instalar Brave, que es opcional y gratis.")
+                .setTitle("¿Quieres escuchar con el celular bloqueado?")
+                .setMessage("Para eso puedes instalar Brave, un navegador gratis. Es opcional: sin Brave, DJ Console funciona igual con la pantalla encendida.")
                 .setNegativeButton("Instalar Brave", (dialog, button) -> {
                     if (!open("market://details?id=" + BRAVE, null)) {
                         openOrExplain("https://play.google.com/store/apps/details?id=" + BRAVE);
                     }
                 })
-                .setPositiveButton("Usar mi navegador", (dialog, button) -> {
+                .setPositiveButton("Seguir sin Brave", (dialog, button) -> {
                     choices.edit().putBoolean(NO_BRAVE, true).apply();
                     openOrExplain(HOME);
                 })

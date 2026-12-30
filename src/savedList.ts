@@ -43,6 +43,12 @@ export const isSimilar = (a: DJTrack, b: DJTrack) => {
   return sameTempo && words(b.genre).some((w) => genre.has(w));
 };
 
+export const ALL_GENRES = "All";
+
+/** Whether a song belongs to the genre chosen in the library. The DJ's own files have no genre: they always fit. */
+export const isOfGenre = (track: DJTrack, genre: string) =>
+  genre === ALL_GENRES || !!track.isLocalFile || track.genre.toLowerCase().includes(genre.toLowerCase());
+
 /** Saved songs that fit the request. With nothing to compare ("pon música") all of them do. */
 export const findSaved = (saved: DJTrack[], match: MusicMatch | null | undefined) =>
   saved.filter(

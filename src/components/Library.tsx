@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye, Play } from "lucide-react";
 import { DJTrack } from "../types";
 import { profileKey } from "../profiles";
+import { ALL_GENRES, isOfGenre } from "../savedList";
 import { PreviewPanel } from "./PreviewPanel";
 
 interface LibraryProps {
@@ -12,13 +13,16 @@ interface LibraryProps {
   onPlaySaved: () => void;
   onRemoveSaved: (id: string) => void;
   liveDeck: "A" | "B" | null;
+  selectedGenre: string; // Auto DJ keeps to it too
+  onSelectGenre: (genre: string) => void;
+  genreOverrides: Record<string, string>; // genre edits made in the track table, by track id
+  onEditGenre: (id: string, genre: string) => void;
   currentTrackA: DJTrack | null;
   currentTrackB: DJTrack | null;
 }
 
-// localStorage keys — keeps BPM & genre edits across reloads/sessions
+// localStorage key — keeps BPM edits across reloads/sessions
 const LS_BPM_OVERRIDES_KEY = "ytdj_bpm_overrides";
-const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides";
 
 function loadFromStorage<T>(key: string, fallback: T): T {
   try {
@@ -37,11 +41,14 @@ export const Library: React.FC<LibraryProps> = ({
   onPlaySaved,
   onRemoveSaved,
   liveDeck,
+  selectedGenre,
+  onSelectGenre,
+  genreOverrides,
+  onEditGenre,
   currentTrackA,
   currentTrackB
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedGenre, setSelectedGenre] = useState("All");
   const [showSaved, setShowSaved] = useState(false);
   const [customUrl, setCustomUrl] = useState("");
   const [customBpm, setCustomBpm] = useState("128");
@@ -53,24 +60,12 @@ export const Library: React.FC<LibraryProps> = ({
   const [bpmOverrides, setBpmOverrides] = useState<Record<string, number>>(() =>
     loadFromStorage(LS_BPM_OVERRIDES_KEY, {})
   );
-  // Genre edits made directly in the track table, keyed by track id
-  const [genreOverrides, setGenreOverrides] = useState<Record<string, string>>(() =>
-    loadFromStorage(LS_GENRE_OVERRIDES_KEY, {})
-  );
   const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
 
-  // Persist BPM/genre overrides locally so the DJ doesn't have to re-add them next time
+  // Persist BPM overrides locally so the DJ doesn't have to re-add them next time
   useEffect(() => {
     try { localStorage.setItem(profileKey(LS_BPM_OVERRIDES_KEY), JSON.stringify(bpmOverrides)); } catch {}
   }, [bpmOverrides]);
-
-  useEffect(() => {
-    try { localStorage.setItem(profileKey(LS_GENRE_OVERRIDES_KEY), JSON.stringify(genreOverrides)); } catch {}
-  }, [genreOverrides]);
-
-  const handleGenreEdit = (id: string, newGenre: string) => {
-    setGenreOverrides((prev) => ({ ...prev, [id]: newGenre }));
-  };
 
   // Applies any tapped BPM / edited genre
   const allTracks = customTracks.map((t) => ({
@@ -82,7 +77,7 @@ export const Library: React.FC<LibraryProps> = ({
   // Filter pills: the most common genres in the library
   const genreCounts = new Map<string, number>();
   allTracks.forEach((t) => genreCounts.set(t.genre, (genreCounts.get(t.genre) || 0) + 1));
-  const genres = ["All", ...[...genreCounts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([genre]) => genre)];
+  const genres = [ALL_GENRES, ...[...genreCounts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([genre]) => genre)];
   if (!genres.includes(selectedGenre)) genres.push(selectedGenre);
 
   const previewTrack = allTracks.find((t) => t.id === previewTrackId);
@@ -96,11 +91,7 @@ export const Library: React.FC<LibraryProps> = ({
       track.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       track.artist.toLowerCase().includes(searchQuery.toLowerCase());
     
-    const matchesGenre =
-      selectedGenre === "All" || 
-      track.genre.toLowerCase().includes(selectedGenre.toLowerCase());
-
-    return matchesSearch && matchesGenre;
+    return matchesSearch && isOfGenre(track, selectedGenre);
   });
 
   // Extract YouTube ID from link or fallback to pasting ID directly
@@ -174,16 +165,22 @@ export const Library: React.FC<LibraryProps> = ({
           {genres.map((g) => (
             <button
               key={g}
-              onClick={() => setSelectedGenre(g)}
+              onClick={() => onSelectGenre(g)}
+              aria-pressed={selectedGenre === g}
               className={`px-3 py-1 text-[10px] font-mono font-bold uppercase rounded-full transition-all border ${
                 selectedGenre === g
                   ? "bg-cyan-500/10 text-cyan-400 border-cyan-400/50 shadow-[0_0_6px_rgba(6,182,212,0.15)]"
                   : "bg-zinc-950 text-zinc-500 border-zinc-850 hover:border-zinc-800 hover:text-zinc-300"
               }`}
             >
-              {g === "All" ? "TODO" : g}
+              {g === ALL_GENRES ? "TODO" : g}
             </button>
           ))}
+          {selectedGenre !== ALL_GENRES && (
+            <p className="w-full text-xs text-cyan-400" id="genre-note">
+              Auto DJ pone solo {selectedGenre}. Toca TODO para volver a mezclar géneros.
+            </p>
+          )}
         </div>
       </div>
 
@@ -288,7 +285,7 @@ export const Library: React.FC<LibraryProps> = ({
                             onBlur={(e) => {
                               const trimmed = e.target.value.trim();
                               if (trimmed && trimmed !== track.genre) {
-                                handleGenreEdit(track.id, trimmed);
+                                onEditGenre(track.id, trimmed);
                               } else {
                                 e.target.value = track.genre;
                               }
