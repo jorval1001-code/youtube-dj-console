@@ -15,9 +15,8 @@ app.use(express.json());
 // Vercel uses api/gemini-control.ts instead, since this Express server never runs there).
 app.post("/api/gemini-control", async (req, res) => {
   try {
-    const { currentState, prompt } = req.body;
     const keys = { gemini: process.env.GEMINI_API_KEY, youtube: process.env.YOUTUBE_API_KEY };
-    const result = await runGeminiControl(currentState, prompt, keys);
+    const result = await runGeminiControl(req.body || {}, keys);
     res.json(result);
   } catch (err: any) {
     console.error("Gemini API Error:", err);

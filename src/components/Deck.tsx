@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from "react";
-import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, Music, SkipBack, SkipForward, AlertCircle, ArrowUpRight, Monitor } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
+import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, Music, SkipBack, SkipForward, Maximize2, Minimize2, AlertCircle, ArrowUpRight, Monitor } from "lucide-react";
 import { DJTrack } from "../types";
 
 interface DeckProps {
@@ -26,6 +26,11 @@ interface DeckProps {
   // Multi-window Dual Screen options
   screenMode: 'local' | 'external';
   setScreenMode: (mode: 'local' | 'external') => void;
+
+  // Enlarged video: alone on the screen, or one half of it while two decks play
+  expanded: "full" | "first" | "second" | null;
+  onExpand?: () => void; // absent when there is no video to enlarge here
+  onShrink: () => void;
   externalCurrentTime?: number;
   externalDuration?: number;
   onSeek?: (time: number) => void;
@@ -54,6 +59,9 @@ export const Deck: React.FC<DeckProps> = ({
   playerRef,
   screenMode,
   setScreenMode,
+  expanded,
+  onExpand,
+  onShrink,
   externalCurrentTime,
   externalDuration,
   onSeek,
@@ -63,6 +71,22 @@ export const Deck: React.FC<DeckProps> = ({
   onSkipLocal,
   hasNextLocal
 }) => {
+  const screenPanelRef = useRef<HTMLDivElement>(null);
+  const isExpanded = expanded !== null;
+
+  // Lift the panel to the browser's top layer. Moving it in the page instead would reload the
+  // YouTube iframe, and a fixed position alone is trapped inside the deck's container.
+  useLayoutEffect(() => {
+    const panel = screenPanelRef.current;
+    if (!isExpanded || !panel?.showPopover) return;
+    panel.setAttribute("popover", "manual");
+    panel.showPopover();
+    return () => {
+      panel.hidePopover();
+      panel.removeAttribute("popover");
+    };
+  }, [isExpanded]);
+
   const emergencyFileInputRef = useRef<HTMLInputElement>(null);
   const playerContainerId = `youtube-player-container-${id}`;
   const [currentTime, setCurrentTime] = useState(0);
@@ -511,7 +535,22 @@ export const Deck: React.FC<DeckProps> = ({
         </div>
 
         {/* Video Screen Area */}
-        <div className="col-span-12 @3xl:col-span-8 relative aspect-video h-auto @3xl:h-40 bg-black rounded-xl overflow-hidden border-2 border-zinc-800 shadow-2xl" id={`screen-panel-${id}`}>
+        <div className="col-span-12 @3xl:col-span-8">
+        <div
+          ref={screenPanelRef}
+          className={
+            isExpanded
+              ? `fixed z-50 m-0 p-0 pb-14 border-0 max-w-none max-h-none overflow-hidden bg-black text-white ${
+                  expanded === "full"
+                    ? "inset-0 w-full h-full"
+                    : `w-full h-1/2 landscape:w-1/2 landscape:h-full ${
+                        expanded === "first" ? "top-0 left-0 right-auto bottom-auto" : "bottom-0 right-0 left-auto top-auto"
+                      }`
+                }`
+              : "relative aspect-video h-auto @3xl:h-40 w-full bg-black rounded-xl overflow-hidden border-2 border-zinc-800 shadow-2xl"
+          }
+          id={`screen-panel-${id}`}
+        >
           {/* External Screen Mode Overlay Placeholder */}
           {screenMode === "external" && track && (
             <div className="absolute inset-0 bg-zinc-950/95 z-20 flex flex-col items-center justify-center p-3 text-center select-none">
@@ -617,14 +656,42 @@ export const Deck: React.FC<DeckProps> = ({
             <div className="w-full h-full" id={playerContainerId} />
           </div>
 
+          {isExpanded && (
+            <div className="absolute bottom-0 inset-x-0 h-14 px-3 flex items-center gap-3 bg-zinc-950 border-t border-zinc-800 z-30" id={`expanded-bar-${id}`}>
+              <button
+                type="button"
+                onClick={onPlayPause}
+                aria-label={isPlaying ? "Pausar" : "Reproducir"}
+                className="h-10 w-10 shrink-0 rounded-full border border-zinc-700 flex items-center justify-center"
+              >
+                {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+              </button>
+              <span className="flex-1 min-w-0 truncate text-sm font-bold">
+                <span className={id === "A" ? "text-cyan-400" : "text-orange-400"}>{id}</span> {track?.title}
+              </span>
+              <span className="hidden sm:inline text-xs font-mono text-zinc-400 shrink-0">
+                {formatTime(currentTime).slice(0, 5)} / {formatTime(duration).slice(0, 5)}
+              </span>
+              <button
+                type="button"
+                onClick={onShrink}
+                className="h-10 px-3 shrink-0 rounded-lg border border-zinc-700 flex items-center gap-2 text-xs font-bold"
+              >
+                <Minimize2 className="w-4 h-4" /> Reducir
+              </button>
+            </div>
+          )}
+
           {/* Neon overlay corner frames */}
+          {!isExpanded && (<>
           <div className={`absolute top-2 left-2 w-3 h-3 border-t-2 border-l-2 ${cornerBorderClass} z-10`} />
           <div className={`absolute top-2 right-2 w-3 h-3 border-t-2 border-r-2 ${cornerBorderClass} z-10`} />
           <div className={`absolute bottom-2 left-2 w-3 h-3 border-b-2 border-l-2 ${cornerBorderClass} z-10`} />
           <div className={`absolute bottom-2 right-2 w-3 h-3 border-b-2 border-r-2 ${cornerBorderClass} z-10`} />
+          </>)}
 
           {/* Video Title Ribbon */}
-          {track && (
+          {track && !isExpanded && (
             <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/80 to-transparent p-2 flex justify-between items-center z-10 pointer-events-none">
               <span className="text-[9px] font-mono font-bold text-white truncate max-w-[150px]">
                 {track.title}
@@ -634,6 +701,17 @@ export const Deck: React.FC<DeckProps> = ({
               </span>
             </div>
           )}
+        </div>
+        {onExpand && (
+          <button
+            type="button"
+            onClick={onExpand}
+            id={`btn-expand-${id}`}
+            className={`mt-2 w-full py-2 flex items-center justify-center gap-2 text-[10px] font-mono font-bold border rounded-lg transition hover:opacity-80 ${themeClass}`}
+          >
+            <Maximize2 className="w-3.5 h-3.5" /> AMPLIAR VIDEO
+          </button>
+        )}
         </div>
       </div>
 

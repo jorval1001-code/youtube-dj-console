@@ -11,9 +11,8 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const { currentState, prompt } = req.body;
     const keys = { gemini: process.env.GEMINI_API_KEY, youtube: process.env.YOUTUBE_API_KEY };
-    const result = await runGeminiControl(currentState, prompt, keys, req.headers["x-vercel-ip-country"]);
+    const result = await runGeminiControl(req.body || {}, keys, req.headers["x-vercel-ip-country"]);
     res.status(200).json(result);
   } catch (err: any) {
     console.error("Gemini API Error:", err);

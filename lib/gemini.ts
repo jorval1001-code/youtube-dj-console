@@ -1,4 +1,10 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+export interface TokenUsage {
+  calls: number;
+  input: number;
+  output: number; // includes thinking, which is billed as output
+}
 
 // Fast model first; the larger one covers for it when it is overloaded or too slow
 const MODELS = [
@@ -11,7 +17,7 @@ const ROUNDS = 3;
  * Asks Gemini for a JSON answer. "High demand" errors usually clear within seconds, so it goes
  * round the models again, with a growing pause, for as long as `budgetMs` allows.
  */
-export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: number): Promise<any> {
+export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: number, usage: TokenUsage): Promise<any> {
   const ai = new GoogleGenAI({ apiKey });
   const deadline = Date.now() + budgetMs;
   let lastError: unknown;
@@ -31,9 +37,14 @@ export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: nu
           contents: prompt,
           config: {
             responseMimeType: "application/json",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }, // simple choices; the larger model defaults to more
             abortSignal: AbortSignal.timeout(Math.min(timeoutMs, timeLeft)),
           },
         });
+        const tokens = response.usageMetadata;
+        usage.calls += 1;
+        usage.input += tokens?.promptTokenCount ?? 0;
+        usage.output += (tokens?.candidatesTokenCount ?? 0) + (tokens?.thoughtsTokenCount ?? 0);
         return JSON.parse(response.text || "{}");
       } catch (err: any) {
         console.warn(`Gemini ${model} failed (round ${round + 1}):`, err?.message || err);

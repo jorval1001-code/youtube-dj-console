@@ -48,8 +48,12 @@ export default function App() {
   // --- Gemini DJ AI Co-Pilot States ---
   const [showAiCopilot, setShowAiCopilot] = useState(false);
   const [geminiPrompt, setGeminiPrompt] = useState("");
-  const [isGeminiLoading, setIsGeminiLoading] = useState(false);
-  const [geminiResponse, setGeminiResponse] = useState<{ reasoning: string; actions: any[]; music?: { tracks: DJTrack[]; error: string | null } | null } | null>(null);
+  const [aiPending, setAiPending] = useState<string[]>([]); // requests running or waiting, oldest first
+  const isGeminiLoading = aiPending.length > 0;
+  const [aiToast, setAiToast] = useState<{ text: string; isError: boolean } | null>(null);
+  const aiToastTimerRef = useRef<number | undefined>(undefined);
+  const aiQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [geminiResponse, setGeminiResponse] = useState<{ reasoning: string; actions: any[]; music?: { tracks: DJTrack[]; error: string | null } | null; usage?: { calls: number; input: number; output: number } } | null>(null);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [geminiHistory, setGeminiHistory] = useState<Array<{ prompt: string; reasoning: string; timestamp: string }>>([]);
 
@@ -986,6 +990,8 @@ export default function App() {
             );
             if (found) {
               handleLoadTrack(found, "A");
+            } else {
+              showAiToast(`No encontré "${act.value}" en tu biblioteca.`, true);
             }
           }
         } else if (act.target === "deckB") {
@@ -1006,6 +1012,8 @@ export default function App() {
             );
             if (found) {
               handleLoadTrack(found, "B");
+            } else {
+              showAiToast(`No encontré "${act.value}" en tu biblioteca.`, true);
             }
           }
         } else if (act.target === "mixer") {
@@ -1092,92 +1100,198 @@ export default function App() {
     };
   });
 
-  const handleAskGemini = async (overridePrompt?: string) => {
-    const activePrompt = overridePrompt || geminiPrompt;
-    if (!activePrompt.trim() && !overridePrompt) return;
-    
-    setIsGeminiLoading(true);
-    setGeminiError(null);
+  const showAiToast = (text: string, isError = false) => {
+    window.clearTimeout(aiToastTimerRef.current);
+    setAiToast({ text, isError });
+    aiToastTimerRef.current = window.setTimeout(() => setAiToast(null), isError ? 9000 : 6000);
+  };
 
-    try {
-      const currentState = {
-        library: libraryTracks.map(({ id, title, artist, bpm, genre }) => ({ id, title, artist, bpm, genre })),
-        deckA: {
-          track: trackA,
-          isPlaying: isPlayingA,
-          volume: volA,
-          pitch: pitchA,
-          currentTime: currentTimeA,
-          duration: durationA,
-        },
-        deckB: {
-          track: trackB,
-          isPlaying: isPlayingB,
-          volume: volB,
-          pitch: pitchB,
-          currentTime: currentTimeB,
-          duration: durationB,
-        },
-        mixer: {
-          crossfader,
-          gainA,
-          gainB,
-          filterA,
-          filterB,
-          eqHighA,
-          eqHighB,
-          eqMidA,
-          eqMidB,
-          eqLowA,
-          eqLowB,
-          masterVolume,
-        }
-      };
+  // What the server needs to know. The library stays here: sending it cost more than anything else.
+  const buildAiRequest = (request: { prompt: string; music?: object }) => {
+    const deckInfo = (track: DJTrack | null, isPlaying: boolean, volume: number, pitch: number) => ({
+      track: track && { title: track.title, artist: track.artist, bpm: track.bpm, genre: track.genre },
+      isPlaying,
+      volume,
+      pitch,
+    });
+    return {
+      ...request,
+      exclude: customTracks.filter((t) => t.addedAt).map((t) => t.youtubeId),
+      currentState: {
+        deckA: deckInfo(trackA, isPlayingA, volA, pitchA),
+        deckB: deckInfo(trackB, isPlayingB, volB, pitchB),
+        mixer: { crossfader, filterA, filterB, eqHighA, eqHighB, eqMidA, eqMidB, eqLowA, eqLowB },
+      },
+    };
+  };
+  const buildAiRequestRef = useRef(buildAiRequest);
+  useEffect(() => {
+    buildAiRequestRef.current = buildAiRequest;
+  });
 
-      const res = await fetch("/api/gemini-control", {
+  const callAi = async (request: { prompt: string; music?: object }) => {
+    const send = () =>
+      fetch("/api/gemini-control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          currentState,
-          prompt: activePrompt
-        })
+        body: JSON.stringify(buildAiRequestRef.current(request)),
       });
 
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        const rawMessage = errBody?.error ? String(errBody.error) : "";
-        const isOverloaded = res.status === 504 || /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|abort|timeout/i.test(rawMessage);
-        throw new Error(
-          isOverloaded
-            ? "Gemini está saturado de solicitudes en este momento. Intenta de nuevo en unos segundos."
-            : "El servidor de Gemini no respondió correctamente."
-        );
+    let res: Response;
+    try {
+      res = await send();
+    } catch {
+      // Phones cut the connection when the app goes to the background: try again on return
+      if (document.hidden) {
+        await new Promise<void>((resolve) => {
+          const onVisible = () => {
+            if (document.hidden) return;
+            document.removeEventListener("visibilitychange", onVisible);
+            resolve();
+          };
+          document.addEventListener("visibilitychange", onVisible);
+        });
       }
-
-      const data = await res.json();
-      setGeminiResponse(data);
-      
-      if (data.reasoning) {
-        setGeminiHistory(prev => [
-          {
-            prompt: activePrompt,
-            reasoning: data.reasoning,
-            timestamp: new Date().toLocaleTimeString()
-          },
-          ...prev
-        ]);
-      }
-
-      applyGeminiRef.current(data);
-      
-      setGeminiPrompt("");
-    } catch (err: any) {
-      console.error(err);
-      setGeminiError(err.message || "Error al comunicarse con la IA de Gemini.");
-    } finally {
-      setIsGeminiLoading(false);
+      res = await send().catch(() => {
+        throw new Error("No hay conexión con la IA. Revisa tu internet.");
+      });
     }
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      const rawMessage = errBody?.error ? String(errBody.error) : "";
+      const isOverloaded = res.status === 504 || /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|abort|timeout/i.test(rawMessage);
+      throw new Error(
+        isOverloaded
+          ? "Gemini está saturado de solicitudes en este momento. Intenta de nuevo en unos segundos."
+          : "El servidor de Gemini no respondió correctamente."
+      );
+    }
+    return res.json();
   };
+
+  // Runs in the background: the console stays usable, the panel can be closed, and more requests
+  // can be added meanwhile. They run one at a time so their changes don't cross.
+  const handleAskGemini = (prompt: string, music?: object) => {
+    const text = prompt.trim();
+    if (!text) return;
+    setAiPending((prev) => [...prev, text]);
+
+    aiQueueRef.current = aiQueueRef.current.then(async () => {
+      setGeminiError(null);
+      try {
+        const data = await callAi({ prompt: text, music });
+        setGeminiResponse(data);
+        if (data.reasoning) {
+          setGeminiHistory((prev) => [
+            { prompt: text, reasoning: data.reasoning, timestamp: new Date().toLocaleTimeString() },
+            ...prev,
+          ]);
+        }
+        const found = data.music?.tracks.length ?? 0;
+        if (data.music?.error) showAiToast(data.music.error, true);
+        else showAiToast(found ? `${found === 1 ? "1 tema nuevo" : `${found} temas nuevos`} en tu biblioteca: ${data.music.tracks[0].title}${found > 1 ? "..." : ""}` : data.reasoning || "Listo.");
+        applyGeminiRef.current(data); // last, so its own notices win
+      } catch (err: any) {
+        console.error(err);
+        const message = err.message || "Error al comunicarse con la IA de Gemini.";
+        setGeminiError(message);
+        showAiToast(message, true);
+      } finally {
+        setAiPending((prev) => prev.slice(1));
+      }
+    });
+  };
+
+  // --- Quick moves the console does by itself, without spending AI ---
+  const loudestDeck = (): "A" | "B" =>
+    isPlayingA !== isPlayingB ? (isPlayingA ? "A" : "B") : crossfader > 0 ? "B" : "A";
+
+  const quickSync = () => {
+    handleBpmSync(loudestDeck() === "A" ? "B" : "A");
+    setCrossfader(0);
+  };
+
+  const quickCut = () => {
+    const target = loudestDeck() === "A" ? "B" : "A";
+    if (!(target === "A" ? trackA : trackB)) {
+      showAiToast(`Carga un tema en el Deck ${target} antes de cortar.`, true);
+      return;
+    }
+    startDeck(target);
+    setCrossfader(target === "A" ? -100 : 100);
+  };
+
+  const quickHighs = () => (loudestDeck() === "A" ? setEqHighA : setEqHighB)(8);
+
+  const manualFadeTimerRef = useRef<number | undefined>(undefined);
+  const quickFade = () => {
+    const from = loudestDeck();
+    const target = from === "A" ? "B" : "A";
+    if (autoDjActiveDeckRef.current) {
+      autoDjMixNowRef.current = true; // Auto DJ does its own mix, now
+      return;
+    }
+    if (!(target === "A" ? trackA : trackB)) {
+      showAiToast(`Carga un tema en el Deck ${target} antes de mezclar.`, true);
+      return;
+    }
+    startDeck(target);
+    const start = crossfader;
+    const end = target === "A" ? -100 : 100;
+    const startedAt = Date.now();
+    window.clearInterval(manualFadeTimerRef.current);
+    manualFadeTimerRef.current = window.setInterval(() => {
+      const t = Math.min(1, (Date.now() - startedAt) / AUTO_DJ_CROSSFADE_MS);
+      setCrossfader(Math.round(start + (end - start) * t));
+      if (t >= 1 || autoDjActiveDeckRef.current) window.clearInterval(manualFadeTimerRef.current);
+    }, 100);
+  };
+
+  // --- Enlarged video: shows the playing deck, or both side by side during a mix ---
+  const [isVideoExpanded, setIsVideoExpanded] = useState(false);
+  const isVideoExpandedRef = useRef(false);
+  isVideoExpandedRef.current = isVideoExpanded;
+  const expandedDecksRef = useRef<("A" | "B")[]>([]);
+  const canExpand = { A: !!trackA && screenModeA === "local", B: !!trackB && screenModeB === "local" };
+  const playingHere = (["A", "B"] as const).filter((d) => canExpand[d] && (d === "A" ? isPlayingA : isPlayingB));
+  if (playingHere.length > 0) expandedDecksRef.current = playingHere;
+  // While everything is paused, keep showing what was on
+  const expandedDecks = isVideoExpanded ? expandedDecksRef.current.filter((d) => canExpand[d]) : [];
+
+  const expandVideo = (deck: "A" | "B") => {
+    if (playingHere.length === 0) expandedDecksRef.current = [deck];
+    setIsVideoExpanded(true);
+  };
+
+  useEffect(() => {
+    if (!isVideoExpanded) return;
+    // The phone's back button and Escape shrink the video instead of leaving the app
+    if (!window.history.state?.videoExpanded) window.history.pushState({ videoExpanded: true }, "");
+    const shrink = () => setIsVideoExpanded(false);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && shrink();
+    window.addEventListener("popstate", shrink);
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("popstate", shrink);
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+      // Drop our history entry, unless the video was enlarged again right away
+      window.setTimeout(() => {
+        if (!isVideoExpandedRef.current && window.history.state?.videoExpanded) window.history.back();
+      });
+    };
+  }, [isVideoExpanded]);
+
+  const hasExpandableVideo = canExpand.A || canExpand.B;
+  useEffect(() => {
+    if (!hasExpandableVideo) setIsVideoExpanded(false);
+  }, [hasExpandableVideo]);
+
+  // Quick buttons with a fixed search: skips the AI call that would only write that same search
+  const askForMusic = (what: string, query: string) =>
+    handleAskGemini(`Trae y reproduce ${what}.`, { query, count: 8, longMixes: false, deck: null, play: true });
 
   // --- Login & Session Management ---
   const handleLogin = (e: any) => {
@@ -1624,7 +1738,7 @@ export default function App() {
             title="Activar/Desactivar Panel Copiloto de IA Gemini"
           >
             <Cpu className="w-3.5 h-3.5" />
-            COPILOTO IA {showAiCopilot ? "ACTIVO" : "INACTIVO"}
+            {isGeminiLoading ? `IA TRABAJANDO${aiPending.length > 1 ? ` (${aiPending.length})` : "..."}` : `COPILOTO IA ${showAiCopilot ? "ACTIVO" : "INACTIVO"}`}
           </button>
 
           <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider hidden xl:inline">|</span>
@@ -1774,6 +1888,9 @@ export default function App() {
                   playerRef={{ current: playersRef.current.A }}
                   screenMode={screenModeA}
                   setScreenMode={(mode) => (mode === "external" ? openPopout("A") : returnToConsole("A"))}
+                  expanded={!expandedDecks.includes("A") ? null : expandedDecks.length === 1 ? "full" : "first"}
+                  onExpand={canExpand.A ? () => expandVideo("A") : undefined}
+                  onShrink={() => setIsVideoExpanded(false)}
                   externalCurrentTime={currentTimeA}
                   externalDuration={durationA}
                   onSeek={(time) => handleSeek("A", time)}
@@ -1856,6 +1973,9 @@ export default function App() {
                   playerRef={{ current: playersRef.current.B }}
                   screenMode={screenModeB}
                   setScreenMode={(mode) => (mode === "external" ? openPopout("B") : returnToConsole("B"))}
+                  expanded={!expandedDecks.includes("B") ? null : expandedDecks.length === 1 ? "full" : "second"}
+                  onExpand={canExpand.B ? () => expandVideo("B") : undefined}
+                  onShrink={() => setIsVideoExpanded(false)}
                   externalCurrentTime={currentTimeB}
                   externalDuration={durationB}
                   onSeek={(time) => handleSeek("B", time)}
@@ -1897,31 +2017,26 @@ export default function App() {
                       value={geminiPrompt}
                       onChange={(e) => setGeminiPrompt(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") handleAskGemini();
+                        if (e.key !== "Enter") return;
+                        handleAskGemini(geminiPrompt);
+                        setGeminiPrompt("");
                       }}
-                      disabled={isGeminiLoading}
                       className="flex-1 bg-zinc-900 border border-zinc-800 focus:border-purple-500 rounded-xl px-4 py-3 text-sm text-white placeholder-zinc-600 focus:outline-none transition font-medium"
                     />
                     <button
-                      onClick={() => handleAskGemini()}
-                      disabled={isGeminiLoading || !geminiPrompt.trim()}
+                      onClick={() => {
+                        handleAskGemini(geminiPrompt);
+                        setGeminiPrompt("");
+                      }}
+                      disabled={!geminiPrompt.trim()}
                       className={`px-5 py-3 rounded-xl font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition duration-300 shrink-0 ${
-                        isGeminiLoading || !geminiPrompt.trim()
+                        !geminiPrompt.trim()
                           ? "bg-zinc-900 border border-zinc-800 text-zinc-600 cursor-default"
                           : "bg-purple-600 hover:bg-purple-500 text-white shadow-[0_0_15px_rgba(147,51,234,0.3)] hover:shadow-[0_0_20px_rgba(147,51,234,0.5)] cursor-pointer"
                       }`}
                     >
-                      {isGeminiLoading ? (
-                        <>
-                          <Disc className="w-4 h-4 animate-spin" />
-                          PROCESANDO...
-                        </>
-                      ) : (
-                        <>
-                          <Send className="w-3.5 h-3.5" />
-                          PEDIR
-                        </>
-                      )}
+                      <Send className="w-3.5 h-3.5" />
+                      PEDIR
                     </button>
                   </div>
                   
@@ -1932,19 +2047,18 @@ export default function App() {
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {[
-                        { label: "🎵 Trae reggaetón", prompt: "Trae y reproduce reggaetón para bailar." },
-                        { label: "🪗 Trae cumbia", prompt: "Trae y reproduce cumbias conocidas." },
-                        { label: "🎸 Rock en español", prompt: "Trae y reproduce clásicos del rock en español." },
-                        { label: "➕ Más como esto", prompt: "Trae y reproduce más música parecida a la que está sonando ahora." },
-                        { label: "⚡ Sincronizar y Mezclar", prompt: "Sincroniza los BPMs del Deck A y Deck B, y pon el crossfader en el centro." },
-                        { label: "🔊 Transición Suave a B", prompt: "Haz una transición progresiva y suave del Deck A al Deck B, bajando poco a poco el volumen y los bajos del Deck A, y subiendo el Deck B." },
-                        { label: "🎛️ Filtro de Agudos", prompt: "Sube el filtro de agudos (EQ High) del Deck activo para crear tensión antes de soltar el ritmo." },
-                        { label: "🔇 Corte Rápido (Cut)", prompt: "Corta instantáneamente el sonido del Deck actual y pon todo el volumen en el otro deck." }
-                      ].map((item, idx) => (
+                        { label: "🎵 Trae reggaetón", run: () => askForMusic("reggaetón para bailar", "reggaeton para bailar exitos") },
+                        { label: "🪗 Trae cumbia", run: () => askForMusic("cumbias conocidas", "cumbias clasicas exitos") },
+                        { label: "🎸 Rock en español", run: () => askForMusic("clásicos del rock en español", "rock en español clasicos") },
+                        { label: "➕ Más como esto", run: () => handleAskGemini("Trae y reproduce más música parecida a la que está sonando ahora.") },
+                        { label: "⚡ Sincronizar y Mezclar", run: quickSync },
+                        { label: "🔊 Transición Suave", run: quickFade },
+                        { label: "🎛️ Subir Agudos", run: quickHighs },
+                        { label: "🔇 Corte Rápido (Cut)", run: quickCut }
+                      ].map((item) => (
                         <button
-                          key={idx}
-                          onClick={() => handleAskGemini(item.prompt)}
-                          disabled={isGeminiLoading}
+                          key={item.label}
+                          onClick={item.run}
                           className="px-2.5 py-1.5 bg-zinc-900/60 hover:bg-purple-950/30 border border-zinc-850 hover:border-purple-800 text-[10px] text-zinc-400 hover:text-purple-300 font-mono rounded-lg transition"
                         >
                           {item.label}
@@ -1965,7 +2079,9 @@ export default function App() {
                     {isGeminiLoading ? (
                       <div className="flex flex-col items-center justify-center py-6 gap-2 text-zinc-500">
                         <Cpu className="w-5 h-5 text-purple-500 animate-bounce" />
-                        <span className="text-[9px] animate-pulse">ESCUCHANDO ORDEN...</span>
+                        <span className="text-[10px] text-center font-sans">Trabajando en: "{aiPending[0]}"</span>
+                        <span className="text-[9px] text-center font-sans">Puedes seguir usando la consola o cerrar este panel.</span>
+                        {aiPending.length > 1 && <span className="text-[9px]">{aiPending.length - 1} EN ESPERA</span>}
                       </div>
                     ) : geminiError ? (
                       <div className="text-[10px] text-red-400 whitespace-pre-wrap leading-tight">
@@ -2017,7 +2133,9 @@ export default function App() {
                   {/* Footer telemetry status line */}
                   <div className="border-t border-zinc-850 pt-2 flex justify-between text-[8px] text-zinc-600">
                     <span>HISTORY: {geminiHistory.length} LOGS</span>
-                    <span>MODEL: GEMINI-2.5-FLASH</span>
+                    {geminiResponse?.usage && (
+                      <span id="ai-usage">ÚLTIMO PEDIDO: {geminiResponse.usage.input + geminiResponse.usage.output} TOKENS</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2050,6 +2168,21 @@ export default function App() {
           </>
         )}
       </section>
+
+      {/* AI result, visible wherever the DJ is and even with the panel closed */}
+      {aiToast && (
+        <div
+          className={`fixed bottom-4 inset-x-4 sm:left-auto sm:max-w-sm z-50 flex items-start gap-2 rounded-xl border px-4 py-3 text-xs shadow-2xl bg-zinc-950 ${
+            aiToast.isError ? "border-red-700 text-red-300" : "border-purple-600 text-zinc-100"
+          }`}
+          role={aiToast.isError ? "alert" : "status"}
+          id="ai-toast"
+        >
+          <Cpu className="w-4 h-4 shrink-0" />
+          <span className="flex-1">{aiToast.text}</span>
+          <button type="button" onClick={() => setAiToast(null)} className="font-bold" aria-label="Cerrar aviso">✕</button>
+        </div>
+      )}
 
       {/* ================= FOOTER / STATUS BAR ================= */}
       <footer className="bg-zinc-950 border-t border-zinc-900/80 py-3.5 px-6 flex justify-between items-center text-[10px] font-mono text-zinc-600 select-none z-10" id="footer-status">
