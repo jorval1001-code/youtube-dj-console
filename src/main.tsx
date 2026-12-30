@@ -1,6 +1,6 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
-import App from './App.tsx';
+import Root from './Root.tsx';
 import {ErrorBoundary} from './ErrorBoundary.tsx';
 import './index.css';
 import {IS_TV} from './tv.ts';
@@ -14,7 +14,7 @@ if (IS_TV) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <Root />
     </ErrorBoundary>
   </StrictMode>,
 );

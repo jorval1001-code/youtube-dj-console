@@ -60,3 +60,34 @@ iframe[id^="youtube-player-container-"] {
   width: 100%;
   height: 100%;
 }
+
+/* YouTube picks the quality from the size of its iframe, and a TV can't keep up with 720p or more:
+   the video pauses every so often. Keep the iframe small and stretch the picture instead. */
+.tv .video-expanded iframe[id^="youtube-player-container-"] {
+  width: calc(100% / 3);
+  height: calc(100% / 3);
+  transform: scale(3);
+  transform-origin: 0 0;
+}
+
+/* Holiday (components/Holiday.tsx) */
+.holiday-bulb {
+  animation: holiday-twinkle 2s ease-in-out infinite;
+}
+.holiday-flake {
+  animation: holiday-fall linear infinite;
+}
+/* Decorative animations compete with the videos for the TV's processor */
+.tv * {
+  animation: none !important;
+}
+@keyframes holiday-twinkle {
+  50% { opacity: 0.35; }
+}
+@keyframes holiday-fall {
+  to { transform: translate(40px, 380px) rotate(180deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .holiday-bulb { animation: none; }
+  .holiday-flake { display: none; }
+}

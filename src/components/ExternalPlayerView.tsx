@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Disc, Eye, EyeOff, Play } from "lucide-react";
 import { DJTrack } from "../types";
+import { hideCaptions } from "../captions";
 import { calculatePlaybackRate } from "../playbackRate";
 
 // Pop-out screens (one deck or both), driven by the console over a BroadcastChannel:
@@ -84,7 +85,9 @@ const ExternalDeck: React.FC<ExternalDeckProps> = ({ deck, isApiReady, isHudVisi
             playerRef.current = player;
             announce(); // only now, so the console keeps playing until this screen really can
           },
+          onApiChange: (event: any) => hideCaptions(event.target),
           onStateChange: (event: any) => {
+            if (event.data === 1) hideCaptions(event.target);
             // Follow pauses made by clicking the video itself, but not a blocked start
             if (event.data === 1) shouldPlay = true;
             else if (event.data === 2 && wasPlaying) shouldPlay = false;

@@ -1,13 +1,16 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio, Tv } from "lucide-react";
+import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
 import { Deck } from "./components/Deck";
 import { Mixer } from "./components/Mixer";
 import { Library } from "./components/Library";
 import { History, HistoryEntry } from "./components/History";
-import { ExternalPlayerView, SYNC_CHANNEL } from "./components/ExternalPlayerView";
+import { SYNC_CHANNEL } from "./components/ExternalPlayerView";
 import { calculatePlaybackRate } from "./playbackRate";
 import { IS_TV } from "./tv";
+import { hideCaptions } from "./captions";
+import { leaveProfile, profileKey } from "./profiles";
+import { HolidayGreeting, HolidayLights, SantaHat, Snow } from "./components/Holiday";
 import { MusicSearch, findSaved, isSimilar, shuffle } from "./savedList";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
@@ -33,25 +36,7 @@ declare global {
 // =========================================================================
 //                   MAIN WORKSPACE APPLICATION
 // =========================================================================
-export default function App() {
-  // Query parameters intercept to render Popped-out Screens
-  const params = new URLSearchParams(window.location.search);
-  const playerParam = params.get("player");
-  if (playerParam === "A" || playerParam === "B" || playerParam === "dual") {
-    return <ExternalPlayerView playerType={playerParam} />;
-  }
-
-  // --- Login & DJ Stage States ---
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    return localStorage.getItem("dj_is_logged_in") === "true";
-  });
-  const [stageName, setStageName] = useState<string>(() => {
-    return localStorage.getItem("dj_stage_name") || "";
-  });
-  const [loginPassword, setLoginPassword] = useState("");
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [loginError, setLoginError] = useState("");
-
+export default function App({ profileName }: { profileName: string }) {
   // --- Gemini DJ AI Co-Pilot States ---
   const [showAiCopilot, setShowAiCopilot] = useState(false);
   const [geminiPrompt, setGeminiPrompt] = useState("");
@@ -100,7 +85,7 @@ export default function App() {
   // --- Playback History (persisted locally so it survives page reloads) ---
   const [playbackHistory, setPlaybackHistory] = useState<HistoryEntry[]>(() => {
     try {
-      const raw = localStorage.getItem(LS_PLAYBACK_HISTORY_KEY);
+      const raw = localStorage.getItem(profileKey(LS_PLAYBACK_HISTORY_KEY));
       return raw ? (JSON.parse(raw) as HistoryEntry[]).filter((e) => isFreshTrack(e.track)) : [];
     } catch {
       return [];
@@ -108,7 +93,7 @@ export default function App() {
   });
 
   useEffect(() => {
-    try { localStorage.setItem(LS_PLAYBACK_HISTORY_KEY, JSON.stringify(playbackHistory)); } catch {}
+    try { localStorage.setItem(profileKey(LS_PLAYBACK_HISTORY_KEY), JSON.stringify(playbackHistory)); } catch {}
   }, [playbackHistory]);
 
   const recordHistoryEntry = (track: DJTrack, deck: "A" | "B") => {
@@ -136,8 +121,8 @@ export default function App() {
   // --- Library: the DJ's own links and the music brought by the AI ---
   const [customTracks, setCustomTracks] = useState<DJTrack[]>(() => {
     try {
-      const tracks = (JSON.parse(localStorage.getItem(LS_CUSTOM_TRACKS_KEY) || "[]") as DJTrack[]).filter(isFreshTrack);
-      if (localStorage.getItem(LS_ORDER_KEY)) return tracks;
+      const tracks = (JSON.parse(localStorage.getItem(profileKey(LS_CUSTOM_TRACKS_KEY)) || "[]") as DJTrack[]).filter(isFreshTrack);
+      if (localStorage.getItem(profileKey(LS_ORDER_KEY))) return tracks;
       // Libraries saved before had the latest songs on top
       const added = (t: DJTrack) => t.addedAt ?? (Number(t.id.replace("custom-", "")) || 0);
       return tracks.sort((a, b) => added(a) - added(b));
@@ -149,15 +134,15 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks));
-      localStorage.setItem(LS_ORDER_KEY, "oldest-first");
+      localStorage.setItem(profileKey(LS_CUSTOM_TRACKS_KEY), JSON.stringify(customTracks));
+      localStorage.setItem(profileKey(LS_ORDER_KEY), "oldest-first");
     } catch {}
   }, [customTracks]);
 
   // --- Saved list: every song that has been played, by id, with when it last was ---
   const [playedAt, setPlayedAt] = useState<Record<string, number>>(() => {
     try {
-      const saved = localStorage.getItem(LS_PLAYED_KEY);
+      const saved = localStorage.getItem(profileKey(LS_PLAYED_KEY));
       if (saved) return JSON.parse(saved);
     } catch {}
     return Object.fromEntries([...playbackHistory].reverse().map((e) => [e.track.id, e.playedAt]));
@@ -165,7 +150,7 @@ export default function App() {
   const savedTracks = libraryTracks.filter((t) => playedAt[t.id]); // in the library's order
 
   useEffect(() => {
-    try { localStorage.setItem(LS_PLAYED_KEY, JSON.stringify(playedAt)); } catch {}
+    try { localStorage.setItem(profileKey(LS_PLAYED_KEY), JSON.stringify(playedAt)); } catch {}
   }, [playedAt]);
 
   const forgetPlayed = (id: string) =>
@@ -875,7 +860,9 @@ export default function App() {
               event.target.playVideo();
             }
           },
+          onApiChange: (event: any) => hideCaptions(event.target), // the captions module has just loaded
           onStateChange: (event: any) => {
+            if (event.data === 1) hideCaptions(event.target);
             // Deck now belongs to local music or to a pop-out screen
             if (playersRef.current[deckId]?.__isLocalAudio || liveRef.current.mode[deckId] === "external") return;
             // State: 1 = PLAYING, 2 = PAUSED, 0 = ENDED
@@ -1213,7 +1200,7 @@ export default function App() {
 
   const savedFor = (search: MusicSearch, includeOnDecks = search.count === 1) => {
     let genres: Record<string, string> = {};
-    try { genres = JSON.parse(localStorage.getItem(LS_GENRE_OVERRIDES_KEY) || "{}"); } catch {}
+    try { genres = JSON.parse(localStorage.getItem(profileKey(LS_GENRE_OVERRIDES_KEY)) || "{}"); } catch {}
     const onDecks = [trackA?.id, trackB?.id];
     return findSaved(
       savedTracks
@@ -1295,7 +1282,9 @@ export default function App() {
           : "El servidor de Gemini no respondió correctamente."
       );
     }
-    return res.json();
+    return res.json().catch(() => {
+      throw new Error("La IA no respondió bien. Intenta de nuevo.");
+    });
   };
 
   // Runs in the background: the console stays usable, the panel can be closed, and more requests
@@ -1466,32 +1455,6 @@ export default function App() {
     };
   }, [hasNotices, expandedKey]);
 
-  // --- Login & Session Management ---
-  const handleLogin = (e: any) => {
-    e.preventDefault();
-    setLoginError("");
-
-    if (!stageName.trim()) {
-      setLoginError("Por favor ingresa un Nombre de Escenario para tu sesión de DJ.");
-      return;
-    }
-
-    setIsLoggingIn(true);
-    
-    setTimeout(() => {
-      localStorage.setItem("dj_is_logged_in", "true");
-      localStorage.setItem("dj_stage_name", stageName.trim());
-      setIsLoggedIn(true);
-      setIsLoggingIn(false);
-    }, 1200);
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem("dj_is_logged_in");
-    setIsLoggedIn(false);
-    setStageName("");
-    setLoginPassword("");
-  };
 
   // BPM Auto Sync — adjusts the given deck's pitch to match the OTHER deck's actual BPM
   // (matches the button label "SYNC (TO {otherDeckBpm})" shown on each deck)
@@ -1599,6 +1562,7 @@ export default function App() {
     aiQueueRef.current = aiQueueRef.current.then(async () => {
       try {
         if (!autoDjActiveDeckRef.current) return; // turned off meanwhile
+        if (autoDjPlaylistRef.current.length >= AUTO_DJ_MIN_UPCOMING) return; // a request brought music meanwhile
         const recent = [...autoDjPlayedIdsRef.current].reverse()
           .map((id) => libraryTracks.find((t) => t.id === id))
           .filter((t): t is DJTrack => !!t && t.id !== leadTrack.id)
@@ -1676,6 +1640,15 @@ export default function App() {
     const nextTrack = queued?.track ?? pickNextAutoDjTrack(leadTrack, true);
     if (!nextTrack) {
       autoDjTransitioningRef.current = false;
+      if (!leadTrack.isLocalFile && !document.hidden) refillAutoDj(leadTrack);
+      const { time, duration } = getDeckProgress(leadDeck);
+      const hasFailed = autoDjFailedIdsRef.current.has(leadTrack.id);
+      if (!autoDjRefillRef.current.pending && !hasFailed && duration > 0 && duration - time < 1) {
+        // The only song there is, and no way to get more for now: better again than silence
+        playersRef.current[leadDeck]?.seekTo?.(0, true);
+        if (liveRef.current.mode[leadDeck] === "external") broadcastMessage({ type: "SEEK", deckId: leadDeck, time: 0 });
+        startDeck(leadDeck);
+      }
       setAutoDjStatus(
         autoDjRefillRef.current.pending
           ? "Auto DJ: la IA está buscando más temas..."
@@ -1753,7 +1726,18 @@ export default function App() {
     if (!leadDeck) return;
 
     const leadTrack = leadDeck === "A" ? trackA : trackB;
-    if (!leadTrack) return;
+    if (!leadTrack) {
+      // The live deck was ejected: go straight to the song waiting on the other one
+      const next = autoDjQueuedRef.current;
+      if (!next?.cued) return;
+      const nextDeck = leadDeck === "A" ? "B" : "A";
+      autoDjQueuedRef.current = null;
+      autoDjActiveDeckRef.current = nextDeck;
+      setCrossfader(nextDeck === "A" ? -100 : 100);
+      startDeck(nextDeck);
+      setAutoDjStatus(`Auto DJ: Deck ${nextDeck} en vivo con "${next.track.title}".`);
+      return;
+    }
 
     if (autoDjMixNowRef.current && !document.hidden) {
       autoDjMixNowRef.current = false;
@@ -1861,128 +1845,25 @@ export default function App() {
     setIsAutoDjOn(true);
   };
 
-  if (!isLoggedIn) {
-    return (
-      <main className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col items-center justify-center p-4 relative overflow-hidden" id="login-root">
-        {/* Decorative ambient blurred glowing circles */}
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="w-full max-w-md bg-zinc-950/80 backdrop-blur-xl rounded-2xl border border-zinc-800/80 p-8 shadow-2xl z-10 relative overflow-hidden">
-          {/* Aesthetic grid line decor */}
-          <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-cyan-500/50 to-transparent animate-pulse" />
-          
-          <div className="text-center mb-8 select-none">
-            <div className="mx-auto h-12 w-12 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 mb-4 shadow-[0_0_15px_rgba(6,182,212,0.15)]">
-              <Disc className="w-6 h-6 animate-spin" style={{ animationDuration: "5s" }} />
-            </div>
-            <h1 className="text-xl font-black tracking-widest text-white uppercase">
-              YOUTUBE MIX CONSOLE
-            </h1>
-            <p className="text-[10px] text-cyan-400 font-mono tracking-widest uppercase mt-1">
-              PRO AUDIO HARDWARE v5.0
-            </p>
-            <p className="text-xs text-zinc-500 mt-2">
-              Ingresa tu nombre artístico para inicializar la cabina de mezcla virtual.
-            </p>
-          </div>
-
-          <form onSubmit={handleLogin} className="space-y-5">
-            <div>
-              <label className="block text-[10px] font-mono tracking-widest text-zinc-400 uppercase mb-2">
-                DJ STAGE NAME / ALIAS
-              </label>
-              <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500">
-                  <User className="w-4 h-4" />
-                </span>
-                <input
-                  type="text"
-                  required
-                  placeholder="ej. DJ ALOK, DJ NEON..."
-                  value={stageName}
-                  onChange={(e) => setStageName(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 bg-zinc-900 border border-zinc-800 rounded-xl text-sm font-bold text-white focus:outline-none focus:border-cyan-500/80 placeholder-zinc-600 transition"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-mono tracking-widest text-zinc-400 uppercase mb-2">
-                CÓDIGO DE ACCESO (OPCIONAL)
-              </label>
-              <div className="relative">
-                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500">
-                  <Lock className="w-4 h-4" />
-                </span>
-                <input
-                  type="password"
-                  placeholder="Dejar vacío o ingresa clave de sesión"
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  className="w-full pl-10 pr-4 py-3 bg-zinc-900 border border-zinc-800 rounded-xl text-sm font-bold text-white focus:outline-none focus:border-cyan-500/80 placeholder-zinc-600 transition"
-                />
-              </div>
-              <span className="text-[9px] text-zinc-600 font-mono mt-1.5 block">
-                Recomendado: Clave de cabina predeterminada activa.
-              </span>
-            </div>
-
-            {loginError && (
-              <div className="p-3 rounded-lg bg-red-950/30 border border-red-900/50 flex gap-2 text-xs text-red-400 font-mono items-start">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{loginError}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={isLoggingIn}
-              className={`w-full py-3 rounded-xl font-mono text-xs font-bold uppercase tracking-wider transition duration-300 flex items-center justify-center gap-2 ${
-                isLoggingIn
-                  ? "bg-zinc-900 border border-zinc-800 text-zinc-500 cursor-default"
-                  : "bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_15px_rgba(6,182,212,0.3)] hover:shadow-[0_0_20px_rgba(6,182,212,0.5)] cursor-pointer"
-              }`}
-            >
-              {isLoggingIn ? (
-                <>
-                  <Disc className="w-4 h-4 animate-spin" />
-                  CONECTANDO CABINA...
-                </>
-              ) : (
-                <>
-                  INICIAR CABINA DE MEZCLA
-                </>
-              )}
-            </button>
-          </form>
-
-          {/* Decorative hardware metrics */}
-          <div className="border-t border-zinc-900 mt-6 pt-4 flex justify-between items-center text-[9px] font-mono text-zinc-600">
-            <span>INPUT: CH-A / CH-B LINK</span>
-            <span>SYSTEM STATUS: OK</span>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
   return (
     <main className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col justify-between" id="app-root">
       {/* ================= HEADER CONTROLS ================= */}
-      <header className="bg-zinc-950 border-b border-zinc-900 px-6 py-4 flex flex-col md:flex-row items-center justify-between gap-4 select-none z-30" id="header-control">
+      <header className="relative bg-zinc-950 border-b border-zinc-900 px-6 py-4 flex flex-col md:flex-row items-center justify-between gap-4 select-none z-30" id="header-control">
+        <Snow />
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+          <div className="relative h-9 w-9 shrink-0 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <SantaHat />
             <Disc className="w-5 h-5 animate-spin" style={{ animationDuration: "3s" }} />
           </div>
           <div>
             <h1 className="text-sm font-black tracking-widest text-white uppercase flex items-center gap-2">
-              MIX CONSOLE {stageName ? `• DJ ${stageName}` : ""}
+              MIX CONSOLE • {profileName}
               <span className="text-[10px] bg-red-600 px-2 py-0.5 rounded text-white animate-pulse">PRO v5.0</span>
             </h1>
             <p className="text-[10px] text-zinc-500 font-mono tracking-wider">
               CONSOLA PROFESIONAL DE MEZCLA DE MÚSICA Y VIDEO DE DOBLE PANTALLA
             </p>
+            <HolidayGreeting />
           </div>
         </div>
 
@@ -2045,12 +1926,13 @@ export default function App() {
 
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={leaveProfile}
+            id="btn-switch-profile"
             className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 hover:bg-red-950/40 hover:border-red-800/60 border border-zinc-800 text-xs font-mono font-bold rounded-lg text-zinc-400 hover:text-red-400 transition shadow-sm"
-            title="Cerrar sesión de DJ"
+            title="Volver a la pantalla de perfiles (la música se detiene)"
           >
-            <LogOut className="w-3.5 h-3.5 text-red-500" />
-            SALIR
+            <User className="w-3.5 h-3.5 text-cyan-400" />
+            CAMBIAR PERFIL
           </button>
         </div>
 
@@ -2081,6 +1963,7 @@ export default function App() {
           </div>
         </div>
       </header>
+      <HolidayLights />
 
       {/* ================= MAIN DJ WORKSPACE ================= */}
       <section className="flex-1 p-4 lg:p-6 flex flex-col gap-6 z-20 max-w-[1700px] w-full mx-auto" id="dj-workspace">

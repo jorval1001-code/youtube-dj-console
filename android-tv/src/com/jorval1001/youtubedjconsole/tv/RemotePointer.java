@@ -3,6 +3,7 @@ package com.jorval1001.youtubedjconsole.tv;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.InputDevice;
@@ -10,29 +11,38 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
-/** Arrows move the pointer (and scroll at the edges), OK taps, channel up/down scrolls. */
+/** Arrows move the pointer (and scroll at the edges), OK taps or, held, drags; channel up/down scrolls. */
 class RemotePointer extends View implements Choreographer.FrameCallback {
     private static final long HIDE_AFTER_MS = 5000;
 
     private final View target;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrow = new Path();
     private final float dp;
     private final Runnable hide = () -> setVisibility(INVISIBLE);
 
     private float x = -1, y = -1;
     private int dx, dy;
-    private boolean moving;
+    private boolean moving, pressed;
     private long moveStart, lastFrame, tapStart;
 
     RemotePointer(Context context, View target) {
         super(context);
         this.target = target;
         dp = getResources().getDisplayMetrics().density;
-        fill.setColor(0xE6FFFFFF);
-        ring.setColor(0xFF06B6D4);
-        ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(3 * dp);
+        fill.setColor(0xFFFFFFFF);
+        outline.setColor(0xFF000000);
+        outline.setStyle(Paint.Style.STROKE);
+        outline.setStrokeJoin(Paint.Join.ROUND);
+        outline.setStrokeWidth(2 * dp);
+        // Small arrow whose tip is the exact point, so it doesn't cover what it points at
+        float[][] points = {{0, 0}, {0, 13}, {3.2f, 10}, {5.4f, 15}, {7.6f, 14}, {5.4f, 9.2f}, {9.5f, 9.2f}};
+        for (float[] p : points) {
+            if (arrow.isEmpty()) arrow.moveTo(p[0] * dp, p[1] * dp);
+            else arrow.lineTo(p[0] * dp, p[1] * dp);
+        }
+        arrow.close();
         setFocusable(false);
     }
 
@@ -48,8 +58,9 @@ class RemotePointer extends View implements Choreographer.FrameCallback {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawCircle(x, y, 7 * dp, fill);
-        canvas.drawCircle(x, y, 9 * dp, ring);
+        canvas.translate(x, y);
+        canvas.drawPath(arrow, outline);
+        canvas.drawPath(arrow, fill);
     }
 
     boolean handleKey(KeyEvent event) {
@@ -66,9 +77,14 @@ class RemotePointer extends View implements Choreographer.FrameCallback {
             case KeyEvent.KEYCODE_DPAD_CENTER:
                 show();
                 if (down && event.getRepeatCount() == 0) {
+                    // An arrow still held would turn this click into a drag
+                    moving = false;
+                    dx = dy = 0;
                     tapStart = SystemClock.uptimeMillis();
+                    pressed = true;
                     touch(MotionEvent.ACTION_DOWN);
-                } else if (!down) {
+                } else if (!down && pressed) {
+                    pressed = false;
                     touch(MotionEvent.ACTION_UP);
                 }
                 return true;
@@ -88,6 +104,10 @@ class RemotePointer extends View implements Choreographer.FrameCallback {
     void stop() {
         moving = false;
         dx = dy = 0;
+        if (pressed) {
+            pressed = false;
+            touch(MotionEvent.ACTION_CANCEL);
+        }
     }
 
     private boolean steer(boolean down, int stepX, int stepY) {
@@ -103,7 +123,7 @@ class RemotePointer extends View implements Choreographer.FrameCallback {
             moving = true;
             moveStart = SystemClock.uptimeMillis();
             lastFrame = 0;
-            move(12 * dp); // a short press is a precise step
+            move(6 * dp); // a short press is a precise step
             Choreographer.getInstance().postFrameCallback(this);
         }
         return true;
@@ -126,9 +146,10 @@ class RemotePointer extends View implements Choreographer.FrameCallback {
     private void move(float distance) {
         float nextY = y + dy * distance;
         // Past the top or bottom edge, scroll the page instead
-        if (nextY < 0 || nextY > getHeight() - 1) scroll(-dy * Math.max(0.15f, distance / (64 * dp)));
+        if (!pressed && (nextY < 0 || nextY > getHeight() - 1)) scroll(-dy * Math.max(0.15f, distance / (64 * dp)));
         x = Math.max(0, Math.min(getWidth() - 1, x + dx * distance));
         y = Math.max(0, Math.min(getHeight() - 1, nextY));
+        if (pressed) touch(MotionEvent.ACTION_MOVE);
         invalidate();
     }
 

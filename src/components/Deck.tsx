@@ -3,6 +3,7 @@ import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, Music,
 import { DJTrack } from "../types";
 import { calculatePlaybackRate } from "../playbackRate";
 import { IS_TV } from "../tv";
+import { TvAdjust } from "./TvAdjust";
 
 interface DeckProps {
   id: "A" | "B";
@@ -537,7 +538,7 @@ export const Deck: React.FC<DeckProps> = ({
           ref={screenPanelRef}
           className={
             isExpanded
-              ? `fixed z-50 m-0 p-0 pb-14 border-0 max-w-none max-h-none overflow-hidden bg-black text-white ${
+              ? `video-expanded fixed z-50 m-0 p-0 pb-14 border-0 max-w-none max-h-none overflow-hidden bg-black text-white ${
                   expanded === "full"
                     ? "inset-0 w-full h-full"
                     : `w-full h-1/2 landscape:w-1/2 landscape:h-full ${
@@ -901,6 +902,7 @@ export const Deck: React.FC<DeckProps> = ({
             </div>
             {/* Slider track line */}
             <div className="w-[2px] h-20 bg-zinc-900 rounded" />
+            <TvAdjust label={`Tempo · Deck ${id}`} value={pitch} min={-10} max={10} step={0.5} defaultValue={0} unit="%" onChange={setPitch} />
             {/* Slider range input */}
             <input
               type="range"

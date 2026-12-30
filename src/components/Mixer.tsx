@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Sliders, Volume2, Music, Shuffle } from "lucide-react";
+import { TvAdjust } from "./TvAdjust";
+import { IS_TV } from "../tv";
 
 interface RotaryKnobProps {
   label: string;
+  deck?: "A" | "B";
   min: number;
   max: number;
   value: number;
@@ -13,6 +16,7 @@ interface RotaryKnobProps {
 
 export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   label,
+  deck,
   min,
   max,
   value,
@@ -98,6 +102,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         }`}
         id={`knob-dial-${label.toLowerCase()}`}
       >
+        <TvAdjust label={deck ? `${label} · Deck ${deck}` : label} value={value} min={min} max={max} defaultValue={defaultValue} onChange={onChange} />
         {/* Notch indicator */}
         <div
           className="absolute w-1 h-3 bg-white top-1 rounded-full origin-bottom transition-transform"
@@ -212,6 +217,7 @@ export const Mixer: React.FC<MixerProps> = ({
 
   useEffect(() => {
     let animationFrame: number;
+    let timer: number;
 
     const animateMeters = () => {
       // Simulate level A
@@ -238,11 +244,16 @@ export const Mixer: React.FC<MixerProps> = ({
         setLevelB((prev) => Math.max(0, prev - 12));
       }
 
-      animationFrame = requestAnimationFrame(animateMeters);
+      // Redrawing the mixer on every frame is too much for a TV that is also playing video
+      if (IS_TV) timer = window.setTimeout(animateMeters, 300);
+      else animationFrame = requestAnimationFrame(animateMeters);
     };
 
     animateMeters();
-    return () => cancelAnimationFrame(animationFrame);
+    return () => {
+      cancelAnimationFrame(animationFrame);
+      window.clearTimeout(timer);
+    };
   }, [isPlayingA, isPlayingB, volA, gainA, eqHighA, eqMidA, eqLowA, volB, gainB, eqHighB, eqMidB, eqLowB]);
 
   // Master meter merges both channels factored by crossfader
@@ -280,12 +291,12 @@ export const Mixer: React.FC<MixerProps> = ({
 
           {/* EQs & Gain */}
           <div className="grid grid-cols-2 gap-x-1 sm:gap-x-2 gap-y-3 sm:gap-y-4 w-full justify-items-center mb-4">
-            <RotaryKnob label="GAIN" min={0} max={100} value={gainA} onChange={setGainA} defaultValue={50} colorClass="text-zinc-300" />
-            <RotaryKnob label="FILTER" min={-50} max={50} value={filterA} onChange={setFilterA} defaultValue={0} colorClass={filterA < 0 ? "text-amber-500" : filterA > 0 ? "text-cyan-400" : "text-gray-400"} />
-            <RotaryKnob label="HIGH" min={-12} max={12} value={eqHighA} onChange={setEqHighA} defaultValue={0} />
-            <RotaryKnob label="MID" min={-12} max={12} value={eqMidA} onChange={setEqMidA} defaultValue={0} />
+            <RotaryKnob label="GAIN" deck="A" min={0} max={100} value={gainA} onChange={setGainA} defaultValue={50} colorClass="text-zinc-300" />
+            <RotaryKnob label="FILTER" deck="A" min={-50} max={50} value={filterA} onChange={setFilterA} defaultValue={0} colorClass={filterA < 0 ? "text-amber-500" : filterA > 0 ? "text-cyan-400" : "text-gray-400"} />
+            <RotaryKnob label="HIGH" deck="A" min={-12} max={12} value={eqHighA} onChange={setEqHighA} defaultValue={0} />
+            <RotaryKnob label="MID" deck="A" min={-12} max={12} value={eqMidA} onChange={setEqMidA} defaultValue={0} />
             <div className="col-span-2">
-              <RotaryKnob label="LOW" min={-12} max={12} value={eqLowA} onChange={setEqLowA} defaultValue={0} />
+              <RotaryKnob label="LOW" deck="A" min={-12} max={12} value={eqLowA} onChange={setEqLowA} defaultValue={0} />
             </div>
           </div>
 
@@ -314,6 +325,7 @@ export const Mixer: React.FC<MixerProps> = ({
               </div>
               {/* Slider Track line */}
               <div className="w-[3px] h-28 bg-zinc-900 rounded" />
+              <TvAdjust label="Volumen · Deck A" value={volA} min={0} max={100} defaultValue={80} unit="%" onChange={setVolA} />
               {/* Actual Fader Slider */}
               <input
                 type="range"
@@ -390,12 +402,12 @@ export const Mixer: React.FC<MixerProps> = ({
 
           {/* EQs & Gain */}
           <div className="grid grid-cols-2 gap-x-1 sm:gap-x-2 gap-y-3 sm:gap-y-4 w-full justify-items-center mb-4">
-            <RotaryKnob label="GAIN" min={0} max={100} value={gainB} onChange={setGainB} defaultValue={50} colorClass="text-zinc-300" />
-            <RotaryKnob label="FILTER" min={-50} max={50} value={filterB} onChange={setFilterB} defaultValue={0} colorClass={filterB < 0 ? "text-amber-500" : filterB > 0 ? "text-cyan-400" : "text-gray-400"} />
-            <RotaryKnob label="HIGH" min={-12} max={12} value={eqHighB} onChange={setEqHighB} defaultValue={0} />
-            <RotaryKnob label="MID" min={-12} max={12} value={eqMidB} onChange={setEqMidB} defaultValue={0} />
+            <RotaryKnob label="GAIN" deck="B" min={0} max={100} value={gainB} onChange={setGainB} defaultValue={50} colorClass="text-zinc-300" />
+            <RotaryKnob label="FILTER" deck="B" min={-50} max={50} value={filterB} onChange={setFilterB} defaultValue={0} colorClass={filterB < 0 ? "text-amber-500" : filterB > 0 ? "text-cyan-400" : "text-gray-400"} />
+            <RotaryKnob label="HIGH" deck="B" min={-12} max={12} value={eqHighB} onChange={setEqHighB} defaultValue={0} />
+            <RotaryKnob label="MID" deck="B" min={-12} max={12} value={eqMidB} onChange={setEqMidB} defaultValue={0} />
             <div className="col-span-2">
-              <RotaryKnob label="LOW" min={-12} max={12} value={eqLowB} onChange={setEqLowB} defaultValue={0} />
+              <RotaryKnob label="LOW" deck="B" min={-12} max={12} value={eqLowB} onChange={setEqLowB} defaultValue={0} />
             </div>
           </div>
 
@@ -424,6 +436,7 @@ export const Mixer: React.FC<MixerProps> = ({
               </div>
               {/* Slider Track line */}
               <div className="w-[3px] h-28 bg-zinc-900 rounded" />
+              <TvAdjust label="Volumen · Deck B" value={volB} min={0} max={100} defaultValue={80} unit="%" onChange={setVolB} />
               {/* Actual Fader Slider */}
               <input
                 type="range"
@@ -471,6 +484,7 @@ export const Mixer: React.FC<MixerProps> = ({
           </div>
           {/* Track line */}
           <div className="w-full h-1 bg-zinc-900 rounded" />
+          <TvAdjust label="Crossfader (− Deck A, + Deck B)" value={crossfader} min={-100} max={100} defaultValue={0} onChange={setCrossfader} />
           {/* Range input */}
           <input
             type="range"

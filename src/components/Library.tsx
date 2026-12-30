@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye, Play } from "lucide-react";
 import { DJTrack } from "../types";
+import { profileKey } from "../profiles";
 import { PreviewPanel } from "./PreviewPanel";
 
 interface LibraryProps {
@@ -21,7 +22,7 @@ const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides";
 
 function loadFromStorage<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(profileKey(key));
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -60,11 +61,11 @@ export const Library: React.FC<LibraryProps> = ({
 
   // Persist BPM/genre overrides locally so the DJ doesn't have to re-add them next time
   useEffect(() => {
-    try { localStorage.setItem(LS_BPM_OVERRIDES_KEY, JSON.stringify(bpmOverrides)); } catch {}
+    try { localStorage.setItem(profileKey(LS_BPM_OVERRIDES_KEY), JSON.stringify(bpmOverrides)); } catch {}
   }, [bpmOverrides]);
 
   useEffect(() => {
-    try { localStorage.setItem(LS_GENRE_OVERRIDES_KEY, JSON.stringify(genreOverrides)); } catch {}
+    try { localStorage.setItem(profileKey(LS_GENRE_OVERRIDES_KEY), JSON.stringify(genreOverrides)); } catch {}
   }, [genreOverrides]);
 
   const handleGenreEdit = (id: string, newGenre: string) => {
