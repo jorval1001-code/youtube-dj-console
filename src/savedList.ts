@@ -40,7 +40,7 @@ export const findSaved = (saved: DJTrack[], match: MusicMatch | null | undefined
     (t) =>
       hasAll(match?.song, t.title) &&
       hasAll(match?.artist, `${t.artist} ${t.title}`) &&
-      hasAll(match?.genre, `${t.genre} ${t.title}`)
+      hasAll(match?.genre, `${t.genre} ${t.title} ${t.artist}`)
   );
 
 export const shuffle = <T,>(items: T[]): T[] => {

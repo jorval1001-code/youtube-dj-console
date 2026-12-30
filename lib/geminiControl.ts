@@ -55,8 +55,16 @@ function keepToRequest(result: any, prompt: string) {
   const load = actions.find((a: any) => a?.action === "loadTrack" && a.value);
   // "Play my list" names no song: any song Gemini loads for it is its own guess
   const namesSong = load && !SAYS_SAVED.test(load.value) && prompt.toLowerCase().includes(String(load.value).toLowerCase());
-  if (SAYS_SAVED.test(prompt) && !namesSong && (load || music?.query)) {
-    music = music?.query ? music : { query: prompt, count: 8, deck: null, play: true, match: null };
+  // "Salsa from my list" is a style or an artist, unless it is meant for a deck or the library
+  const fromList = !SAYS_DECK.test(prompt) && !/bibliotec|library/i.test(prompt);
+  if (SAYS_SAVED.test(prompt) && (!namesSong || fromList) && (load || music?.query)) {
+    music = music?.query ? music : {
+      query: namesSong ? String(load.value) : prompt,
+      count: 8,
+      deck: null,
+      play: true,
+      match: namesSong ? { genre: String(load.value) } : null,
+    };
     actions = actions.filter((a: any) => a?.action !== "loadTrack" && a?.action !== "play");
   } else if (load && !SAYS_SAVED.test(prompt)) {
     const plays = (a: any) => a?.action === "play" && a.target === load.target;
