@@ -34,6 +34,15 @@ const hasAll = (wanted: unknown, text: string) => {
   return words(wanted).every((w) => available.has(w));
 };
 
+const GENERIC = new Set(["youtube", "music", "musica"]);
+
+/** Songs that follow each other well: a genre in common and about the same tempo (when both are known). */
+export const isSimilar = (a: DJTrack, b: DJTrack) => {
+  const genre = new Set(words(a.genre).filter((w) => !GENERIC.has(w)));
+  const sameTempo = !a.bpm || !b.bpm || Math.abs(a.bpm / b.bpm - 1) <= 0.12;
+  return sameTempo && words(b.genre).some((w) => genre.has(w));
+};
+
 /** Saved songs that fit the request. With nothing to compare ("pon música") all of them do. */
 export const findSaved = (saved: DJTrack[], match: MusicMatch | null | undefined) =>
   saved.filter(

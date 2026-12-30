@@ -1,24 +1,26 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
-import { PRESET_TRACKS } from "./data/tracks";
 import { Deck } from "./components/Deck";
 import { Mixer } from "./components/Mixer";
 import { Library } from "./components/Library";
 import { History, HistoryEntry } from "./components/History";
 import { ExternalPlayerView, SYNC_CHANNEL } from "./components/ExternalPlayerView";
 import { calculatePlaybackRate } from "./playbackRate";
-import { MusicSearch, findSaved, shuffle } from "./savedList";
+import { IS_TV } from "./tv";
+import { MusicSearch, findSaved, isSimilar, shuffle } from "./savedList";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
 const MAX_HISTORY_ENTRIES = 60;
 const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
+const LS_ORDER_KEY = "ytdj_library_order"; // set once the library has been put oldest first
 const LS_PLAYED_KEY = "ytdj_played_tracks";
 const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides"; // written by the library
 const PLAYED_AFTER_MS = 10000; // a song joins the saved list after sounding this long
 const MAX_AI_TRACKS = 200;
 const AI_TRACK_REFRESH_MS = 24 * 60 * 60 * 1000;
 const AI_TRACK_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+type AiRequest = { prompt: string; music?: object; refill?: object };
 const isFreshTrack = (t: DJTrack) => !t.addedAt || Date.now() - t.addedAt < AI_TRACK_MAX_AGE_MS;
 
 declare global {
@@ -131,18 +133,25 @@ export default function App() {
 
   const handleClearHistory = () => setPlaybackHistory([]);
 
-  // --- Library: built-in tracks plus the DJ's own links and the music brought by the AI ---
+  // --- Library: the DJ's own links and the music brought by the AI ---
   const [customTracks, setCustomTracks] = useState<DJTrack[]>(() => {
     try {
-      return (JSON.parse(localStorage.getItem(LS_CUSTOM_TRACKS_KEY) || "[]") as DJTrack[]).filter(isFreshTrack);
+      const tracks = (JSON.parse(localStorage.getItem(LS_CUSTOM_TRACKS_KEY) || "[]") as DJTrack[]).filter(isFreshTrack);
+      if (localStorage.getItem(LS_ORDER_KEY)) return tracks;
+      // Libraries saved before had the latest songs on top
+      const added = (t: DJTrack) => t.addedAt ?? (Number(t.id.replace("custom-", "")) || 0);
+      return tracks.sort((a, b) => added(a) - added(b));
     } catch {
       return [];
     }
   });
-  const libraryTracks = [...customTracks, ...PRESET_TRACKS];
+  const libraryTracks = customTracks;
 
   useEffect(() => {
-    try { localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks)); } catch {}
+    try {
+      localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks));
+      localStorage.setItem(LS_ORDER_KEY, "oldest-first");
+    } catch {}
   }, [customTracks]);
 
   // --- Saved list: every song that has been played, by id, with when it last was ---
@@ -153,9 +162,7 @@ export default function App() {
     } catch {}
     return Object.fromEntries([...playbackHistory].reverse().map((e) => [e.track.id, e.playedAt]));
   });
-  const savedTracks = libraryTracks
-    .filter((t) => playedAt[t.id])
-    .sort((a, b) => playedAt[b.id] - playedAt[a.id]);
+  const savedTracks = libraryTracks.filter((t) => playedAt[t.id]); // in the library's order
 
   useEffect(() => {
     try { localStorage.setItem(LS_PLAYED_KEY, JSON.stringify(playedAt)); } catch {}
@@ -198,7 +205,9 @@ export default function App() {
   const autoDjTransitioningRef = useRef(false);
   const autoDjPlaylistRef = useRef<DJTrack[]>([]); // music brought by the AI, played in order first
   const autoDjMixNowRef = useRef(false); // the DJ asked for new music: don't wait for the song to end
-  const autoDjPlayedIdsRef = useRef<Set<string>>(new Set());
+  const autoDjPlayedIdsRef = useRef<Set<string>>(new Set()); // oldest first
+  const autoDjFailedIdsRef = useRef<Set<string>>(new Set()); // videos that gave an error
+  const autoDjRefillRef = useRef({ pending: false, nextAt: 0 }); // asking the AI for more songs
   const autoDjCrossfadeTimerRef = useRef<number | null>(null);
   const autoDjTickRef = useRef<() => void>(() => {});
   const autoDjErrorRef = useRef<(deck: "A" | "B") => void>(() => {});
@@ -207,6 +216,9 @@ export default function App() {
 
   const AUTO_DJ_LEAD_SECONDS = 20; // start transition when this many seconds remain
   const AUTO_DJ_CROSSFADE_MS = 8000; // duration of the automatic crossfade
+  const AUTO_DJ_MIN_UPCOMING = 2; // with fewer similar songs left, the AI brings more
+  const AUTO_DJ_REFILL_EVERY_MS = 3 * 60 * 1000; // at most one search in this time: there are 100 a day
+  const AUTO_DJ_REFILL_RETRY_MS = 5 * 60 * 1000;
   const AUTO_DJ_START_TIMEOUT_MS = 12000; // give up on a track that hasn't started by then
 
   // Multi-Screen Control Modes
@@ -548,6 +560,25 @@ export default function App() {
     if (screenModeB === "external") broadcastMessage({ type: "SET_PITCH", deckId: "B", pitch: pitchB });
   }, [pitchB, screenModeB]);
 
+  // Volume curve math
+  const calculateEffectiveVolume = (
+    deckId: "A" | "B",
+    cf: number,
+    chVol: number,
+    mstVol: number
+  ) => {
+    let cfFactor = 1;
+    if (deckId === "A" && cf > 0) {
+      cfFactor = 1 - cf / 100;
+    } else if (deckId === "B" && cf < 0) {
+      cfFactor = 1 + cf / 100;
+    }
+
+    // Apply scaling
+    const result = (chVol / 100) * cfFactor * (mstVol / 100) * 100;
+    return Math.max(0, Math.min(100, result));
+  };
+
   // Sync Effective Volumes to YouTube players when anything changes
   const updateVolumes = () => {
     const volEffA = calculateEffectiveVolume("A", crossfader, volA, masterVolume);
@@ -575,15 +606,16 @@ export default function App() {
   // YouTube stops embedded players that aren't on screen, and its API policies forbid
   // background playback, so for those we keep the screen awake instead (see below).
   const lastActiveDeckRef = useRef<"A" | "B" | null>(null);
+  // Only which deck is louder matters: redoing the card at every crossfader step makes TVs stutter
+  const isALouder = () =>
+    calculateEffectiveVolume("A", crossfader, volA, masterVolume) >= calculateEffectiveVolume("B", crossfader, volB, masterVolume);
+  const louderDeck = isPlayingA && isPlayingB ? (isALouder() ? "A" : "B") : null;
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const session = navigator.mediaSession;
 
-    const volEffA = calculateEffectiveVolume("A", crossfader, volA, masterVolume);
-    const volEffB = calculateEffectiveVolume("B", crossfader, volB, masterVolume);
-
     let activeDeck: "A" | "B" | null = null;
-    if (isPlayingA && isPlayingB) activeDeck = volEffA >= volEffB ? "A" : "B";
+    if (louderDeck) activeDeck = louderDeck;
     else if (isPlayingA) activeDeck = "A";
     else if (isPlayingB) activeDeck = "B";
     if (activeDeck) lastActiveDeckRef.current = activeDeck;
@@ -657,7 +689,7 @@ export default function App() {
       (["play", "pause", "previoustrack", "nexttrack", "seekto"] as const).forEach((a) => setAction(a, null));
       if (audioEl) positionEvents.forEach((name) => audioEl.removeEventListener(name, updatePosition));
     };
-  }, [trackA, trackB, isPlayingA, isPlayingB, crossfader, volA, volB, masterVolume, screenModeA, screenModeB]);
+  }, [trackA, trackB, isPlayingA, isPlayingB, louderDeck, screenModeA, screenModeB]);
 
   // Keep the screen awake while a YouTube deck plays on this page, so the phone doesn't
   // auto-lock mid-song and cut the video. Local music doesn't need it.
@@ -715,25 +747,6 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
-
-  // Volume curve math
-  const calculateEffectiveVolume = (
-    deckId: "A" | "B",
-    cf: number,
-    chVol: number,
-    mstVol: number
-  ) => {
-    let cfFactor = 1;
-    if (deckId === "A" && cf > 0) {
-      cfFactor = 1 - cf / 100;
-    } else if (deckId === "B" && cf < 0) {
-      cfFactor = 1 + cf / 100;
-    }
-
-    // Apply scaling
-    const result = (chVol / 100) * cfFactor * (mstVol / 100) * 100;
-    return Math.max(0, Math.min(100, result));
-  };
 
   // Tracks chosen by the DJ (library, preview, history, copilot). With Auto DJ on, a track for
   // the free deck becomes the next one in the mix instead of being overwritten by Auto DJ.
@@ -1117,20 +1130,23 @@ export default function App() {
 
   // Adds the music the AI found to the library and, if asked, plays it
   const applyFoundMusic = (music: { tracks: DJTrack[]; play: boolean; deck: "A" | "B" | null }) => {
-    const tracks = music.tracks.map((t) => ({ ...t, addedAt: Date.now() }));
-    if (tracks.length === 0) return;
+    if (music.tracks.length > 0) playMusic(addToLibrary(music.tracks), music);
+  };
+
+  const addToLibrary = (found: DJTrack[]) => {
+    const tracks = found.map((t) => ({ ...t, addedAt: Date.now() }));
     const newIds = new Set(tracks.map((t) => t.id));
     setCustomTracks((prev) => {
       const others = prev.filter((t) => !newIds.has(t.id));
-      const own = others.filter((t) => !t.addedAt); // the DJ's own links are never dropped
-      const brought = others.filter((t) => t.addedAt);
+      // When it is full the oldest go, except the DJ's own links; the saved list goes last
+      const brought = others.filter((t) => t.addedAt).reverse();
       const kept = new Set(
-        [...brought.filter((t) => playedAt[t.id]), ...brought.filter((t) => !playedAt[t.id])] // the saved list goes last
+        [...brought.filter((t) => playedAt[t.id]), ...brought.filter((t) => !playedAt[t.id])]
           .slice(0, MAX_AI_TRACKS - tracks.length)
       );
-      return [...tracks, ...brought.filter((t) => kept.has(t)), ...own];
+      return [...others.filter((t) => !t.addedAt || kept.has(t)), ...tracks]; // new songs go below
     });
-    playMusic(tracks, music);
+    return tracks;
   };
 
   const playMusic = (tracks: DJTrack[], music: { play: boolean; deck: "A" | "B" | null }) => {
@@ -1169,7 +1185,7 @@ export default function App() {
   };
 
   // What the server needs to know. The library stays here: sending it cost more than anything else.
-  const buildAiRequest = (request: { prompt: string; music?: object }) => {
+  const buildAiRequest = (request: AiRequest) => {
     const deckInfo = (track: DJTrack | null, isPlaying: boolean, volume: number, pitch: number) => ({
       track: track && { title: track.title, artist: track.artist, bpm: track.bpm, genre: track.genre },
       isPlaying,
@@ -1179,7 +1195,7 @@ export default function App() {
     return {
       ...request,
       hasSaved: savedTracks.length > 0,
-      exclude: customTracks.filter((t) => t.addedAt).map((t) => t.youtubeId),
+      exclude: customTracks.map((t) => t.youtubeId),
       currentState: {
         deckA: deckInfo(trackA, isPlayingA, volA, pitchA),
         deckB: deckInfo(trackB, isPlayingB, volB, pitchB),
@@ -1208,9 +1224,8 @@ export default function App() {
   };
 
   const playSaved = (tracks: DJTrack[], search?: MusicSearch) => {
-    const list = shuffle(tracks);
-    showAiToast(list.length === 1 ? `De tu lista guardada: ${list[0].title}` : `Sonando ${list.length} temas de tu lista guardada.`);
-    playMusic(list, { play: search?.count === 1 ? search.play : true, deck: search?.deck ?? null });
+    showAiToast(tracks.length === 1 ? `De tu lista guardada: ${tracks[0].title}` : `Sonando ${tracks.length} temas de tu lista guardada.`);
+    playMusic(tracks, { play: search?.count === 1 ? search.play : true, deck: search?.deck ?? null });
   };
 
   /** Uses the saved list or asks about it. False when there is nothing saved that fits. */
@@ -1242,7 +1257,7 @@ export default function App() {
     if (useSaved === false) handleAskGemini(question.prompt, { ...question.search, source: "new" });
   };
 
-  const callAi = async (request: { prompt: string; music?: object }) => {
+  const callAi = async (request: AiRequest) => {
     const send = () =>
       fetch("/api/gemini-control", {
         method: "POST",
@@ -1508,30 +1523,107 @@ export default function App() {
       : { time: currentTimeB, duration: durationB };
   };
 
-  // Picks the closest track by BPM (with a genre-match bonus), avoiding recent repeats
-  const pickNextAutoDjTrack = (fromTrack: DJTrack, excludeIds: Set<string>): DJTrack | null => {
+  const isAvailable = (t: DJTrack, leadTrack: DJTrack) =>
+    t.id !== leadTrack.id && !autoDjPlayedIdsRef.current.has(t.id) && !autoDjFailedIdsRef.current.has(t.id);
+
+  // The AI's list in order, then the next similar song down the library. `acceptAny` takes whatever there is,
+  // even a repeat, so the music never stops.
+  const pickNextAutoDjTrack = (leadTrack: DJTrack, acceptAny: boolean): DJTrack | null => {
     while (autoDjPlaylistRef.current.length > 0) {
       const next = autoDjPlaylistRef.current.shift()!;
-      if (next.id !== fromTrack.id && !excludeIds.has(next.id)) return next;
+      if (isAvailable(next, leadTrack)) return next;
     }
 
-    const notSelf = libraryTracks.filter((t) => t.id !== fromTrack.id);
-    const fresh = notSelf.filter((t) => !excludeIds.has(t.id));
-    const pool = fresh.length > 0 ? fresh : notSelf;
-    if (pool.length === 0) return null;
+    const distance = (t: DJTrack) =>
+      (t.bpm && leadTrack.bpm ? Math.abs(t.bpm - leadTrack.bpm) : 10) + (isSimilar(t, leadTrack) ? 0 : 12);
+    const position = libraryTracks.findIndex((t) => t.id === leadTrack.id);
+    const fresh = [...libraryTracks.slice(position + 1), ...libraryTracks.slice(0, position + 1)] // from the one on air down
+      .filter((t) => isAvailable(t, leadTrack));
+    const similar = fresh.find((t) => isSimilar(t, leadTrack));
+    if (similar || !acceptAny) return similar ?? null;
+    if (fresh.length > 0) return fresh.reduce((best, t) => (distance(t) < distance(best) ? t : best));
 
-    let best = pool[0];
-    let bestScore = Infinity;
-    for (const t of pool) {
-      const bpmDiff = Math.abs(t.bpm - fromTrack.bpm);
-      const genrePenalty = t.genre === fromTrack.genre ? 0 : 12;
-      const score = bpmDiff + genrePenalty;
-      if (score < bestScore) {
-        bestScore = score;
-        best = t;
+    // Everything was played: repeat the one that sounded longest ago
+    const order = [...autoDjPlayedIdsRef.current];
+    return libraryTracks
+      .filter((t) => t.id !== leadTrack.id && !autoDjFailedIdsRef.current.has(t.id))
+      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))[0] ?? null;
+  };
+
+  const markAutoDjPlayed = (id: string) => {
+    autoDjPlayedIdsRef.current.delete(id); // to the end, as the latest
+    autoDjPlayedIdsRef.current.add(id);
+  };
+
+  // As soon as a deck is free, leaves the next song ready on it
+  const cueNextAutoDjTrack = (leadDeck: "A" | "B", leadTrack: DJTrack) => {
+    if (autoDjQueuedRef.current) return;
+    const freeDeck = leadDeck === "A" ? "B" : "A";
+    const announce = (track: DJTrack) =>
+      setAutoDjStatus(`Auto DJ: Deck ${leadDeck} en vivo. Siguiente tema: "${track.title}", listo en Deck ${freeDeck}.`);
+
+    // Something the DJ had already left there comes first
+    const waiting = freeDeck === "A" ? trackA : trackB;
+    const hasFailed = freeDeck === "A" ? videoErrorA : videoErrorB;
+    if (waiting && !hasFailed && waiting.id !== leadTrack.id && !liveRef.current.playing[freeDeck]) {
+      autoDjQueuedRef.current = { track: waiting, cued: true };
+      markAutoDjPlayed(waiting.id);
+      announce(waiting);
+      return;
+    }
+
+    if (liveRef.current.mode[freeDeck] === "local" && !isYTApiReady) return;
+    // While the AI may still bring something similar, wait for it instead of taking anything
+    const { pending, nextAt } = autoDjRefillRef.current;
+    const next = pickNextAutoDjTrack(leadTrack, !pending && Date.now() < nextAt);
+    if (!next) return;
+    autoDjQueuedRef.current = { track: next, cued: true };
+    markAutoDjPlayed(next.id);
+    loadTrackToDeck(next, freeDeck, true);
+    announce(next);
+  };
+
+  // When few similar songs are left, asks the AI for more of the same genre and tempo
+  const refillAutoDj = (leadTrack: DJTrack) => {
+    const refill = autoDjRefillRef.current;
+    if (refill.pending || Date.now() < refill.nextAt) return;
+    const upcoming = new Set(
+      [...autoDjPlaylistRef.current, ...libraryTracks.filter((t) => isSimilar(t, leadTrack))]
+        .filter((t) => isAvailable(t, leadTrack))
+        .map((t) => t.id)
+    );
+    if (upcoming.size >= AUTO_DJ_MIN_UPCOMING) return;
+
+    refill.pending = true;
+    setAiPending((prev) => [...prev, `Más temas parecidos a ${leadTrack.title}`]);
+    aiQueueRef.current = aiQueueRef.current.then(async () => {
+      try {
+        if (!autoDjActiveDeckRef.current) return; // turned off meanwhile
+        const recent = [...autoDjPlayedIdsRef.current].reverse()
+          .map((id) => libraryTracks.find((t) => t.id === id))
+          .filter((t): t is DJTrack => !!t && t.id !== leadTrack.id)
+          .slice(0, 12)
+          .map((t) => `${t.title} - ${t.artist}`);
+        const { title, artist, genre, bpm } = leadTrack;
+        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent } });
+        setGeminiResponse(data);
+        if (data.music?.error) throw new Error(data.music.error);
+        const found: DJTrack[] = data.music.tracks.filter((t: DJTrack) => isAvailable(t, leadTrack));
+        if (found.length === 0) throw new Error("La IA no encontró más temas parecidos por ahora.");
+        const tracks = addToLibrary(found);
+        if (autoDjActiveDeckRef.current) autoDjPlaylistRef.current.push(...tracks);
+        refill.nextAt = Date.now() + AUTO_DJ_REFILL_EVERY_MS;
+        showAiToast(`La IA agregó ${tracks.length === 1 ? "1 tema parecido" : `${tracks.length} temas parecidos`} para que siga la música.`);
+      } catch (err: any) {
+        console.error("Auto DJ refill failed:", err);
+        const message = err.message || "No se pudieron agregar más temas.";
+        refill.nextAt = Date.now() + (/límite diario/.test(message) ? 60 * 60 * 1000 : AUTO_DJ_REFILL_RETRY_MS);
+        showAiToast(`${message} Sigo con los temas de tu biblioteca.`, true);
+      } finally {
+        refill.pending = false;
+        setAiPending((prev) => prev.slice(1));
       }
-    }
-    return best;
+    });
   };
 
   // Animates the crossfader from its current position to the incoming deck's side
@@ -1540,7 +1632,7 @@ export default function App() {
       window.clearInterval(autoDjCrossfadeTimerRef.current);
     }
 
-    const stepMs = 100;
+    const stepMs = IS_TV ? 250 : 100;
     const totalSteps = AUTO_DJ_CROSSFADE_MS / stepMs;
     const startCf = crossfader;
     const endCf = toDeck === "B" ? 100 : -100;
@@ -1581,16 +1673,18 @@ export default function App() {
     // The DJ's own choice wins over the automatic one
     const queued = autoDjQueuedRef.current;
     autoDjQueuedRef.current = null;
-    const nextTrack = queued?.track ?? pickNextAutoDjTrack(leadTrack, autoDjPlayedIdsRef.current);
+    const nextTrack = queued?.track ?? pickNextAutoDjTrack(leadTrack, true);
     if (!nextTrack) {
-      // Library exhausted — allow repeats on the next round instead of stalling forever
-      autoDjPlayedIdsRef.current.clear();
       autoDjTransitioningRef.current = false;
-      setAutoDjStatus("Auto DJ: no hay más pistas nuevas en la biblioteca, reiniciando selección...");
+      setAutoDjStatus(
+        autoDjRefillRef.current.pending
+          ? "Auto DJ: la IA está buscando más temas..."
+          : "Auto DJ: no quedan temas. Pídele música a la IA o agrega un enlace de YouTube."
+      );
       return;
     }
 
-    autoDjPlayedIdsRef.current.add(nextTrack.id);
+    markAutoDjPlayed(nextTrack.id);
     setAutoDjStatus(`Auto DJ: cargando "${nextTrack.title}" en Deck ${nextDeck}...`);
     if (!queued?.cued) loadTrackToDeck(nextTrack, nextDeck);
 
@@ -1641,12 +1735,14 @@ export default function App() {
   // A failed leading deck is handled by the tick below; this covers the other deck
   const handleAutoDjError = (deck: "A" | "B") => {
     const leadDeck = autoDjActiveDeckRef.current;
+    const failed = liveRef.current.track[deck];
+    if (failed) autoDjFailedIdsRef.current.add(failed.id);
     if (!leadDeck || deck === leadDeck) return;
     if (autoDjTransitioningRef.current) {
       cancelAutoDjTransition(leadDeck);
     } else {
       autoDjQueuedRef.current = null;
-      setAutoDjStatus("Auto DJ: el tema elegido no se puede reproducir aquí. Elige otro o se elegirá solo.");
+      setAutoDjStatus("Auto DJ: ese tema no se puede reproducir aquí. Cargando otro...");
     }
   };
 
@@ -1665,6 +1761,9 @@ export default function App() {
       return;
     }
 
+    const isLeadPlaying = liveRef.current.playing[leadDeck];
+    if (isLeadPlaying && !leadTrack.isLocalFile && !document.hidden) refillAutoDj(leadTrack);
+
     // The live video failed: move on instead of waiting for an end that never comes
     if (leadDeck === "A" ? videoErrorA : videoErrorB) {
       beginAutoDjTransition(leadDeck, leadTrack);
@@ -1682,6 +1781,8 @@ export default function App() {
     // No lower bound: if the song already ended (e.g. the phone slept), still move on
     if (remaining <= AUTO_DJ_LEAD_SECONDS) {
       beginAutoDjTransition(leadDeck, leadTrack);
+    } else if (isLeadPlaying && !document.hidden) {
+      cueNextAutoDjTrack(leadDeck, leadTrack);
     }
   };
 
@@ -1696,6 +1797,20 @@ export default function App() {
     const interval = window.setInterval(() => autoDjTickRef.current(), 1000);
     return () => window.clearInterval(interval);
   }, [isAutoDjOn]);
+
+  const askWhatToPlay = () => {
+    setShowAiCopilot(true);
+    showAiToast("Tu biblioteca está vacía. Dile a la IA qué música quieres y empieza a sonar sola.");
+  };
+
+  // The load button of an empty deck
+  const loadAnyTrack = (deck: "A" | "B") => {
+    const onDecks = [trackA?.id, trackB?.id];
+    const unused = (tracks: DJTrack[]) => tracks.filter((t) => !onDecks.includes(t.id));
+    const options = unused(savedTracks).length > 0 ? unused(savedTracks) : unused(libraryTracks);
+    if (options.length > 0) handleLoadTrack(shuffle(options)[0], deck);
+    else askWhatToPlay();
+  };
 
   // Turns Auto DJ on/off, picking a leading deck (and bootstrapping one if both are empty)
   const handleToggleAutoDj = () => {
@@ -1716,13 +1831,19 @@ export default function App() {
   // With a `firstTrack`, an idle console starts with it instead of whatever was left loaded
   const startAutoDj = (firstTrack?: DJTrack) => {
     let leadDeck: "A" | "B" | null = null;
+    autoDjFailedIdsRef.current.clear();
     if (isPlayingA) leadDeck = "A";
     else if (isPlayingB) leadDeck = "B";
     else if (!firstTrack && trackA) leadDeck = "A";
     else if (!firstTrack && trackB) leadDeck = "B";
 
     if (!leadDeck) {
-      const starter = firstTrack ?? PRESET_TRACKS[Math.floor(Math.random() * PRESET_TRACKS.length)]; // known to work
+      // Songs that already sounded are known to work
+      const starter = firstTrack ?? shuffle(savedTracks)[0] ?? shuffle(libraryTracks)[0];
+      if (!starter) {
+        askWhatToPlay();
+        return;
+      }
       autoDjPlayedIdsRef.current = new Set([starter.id]);
       loadTrackToDeck(starter, "A");
       setCrossfader(-100);
@@ -2032,7 +2153,7 @@ export default function App() {
                   videoError={videoErrorA}
                   onPlayPause={() => handlePlayPause("A")}
                   onLoadTrack={() => {
-                    handleLoadTrack(PRESET_TRACKS[0], "A");
+                    loadAnyTrack("A");
                   }}
                   onResetTrack={() => {
                     if (autoDjActiveDeckRef.current !== "A" && !autoDjTransitioningRef.current) autoDjQueuedRef.current = null;
@@ -2117,7 +2238,7 @@ export default function App() {
                   videoError={videoErrorB}
                   onPlayPause={() => handlePlayPause("B")}
                   onLoadTrack={() => {
-                    handleLoadTrack(PRESET_TRACKS[1], "B");
+                    loadAnyTrack("B");
                   }}
                   onResetTrack={() => {
                     if (autoDjActiveDeckRef.current !== "B" && !autoDjTransitioningRef.current) autoDjQueuedRef.current = null;

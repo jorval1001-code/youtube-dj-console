@@ -1,14 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye, Play } from "lucide-react";
 import { DJTrack } from "../types";
-import { PRESET_TRACKS } from "../data/tracks";
 import { PreviewPanel } from "./PreviewPanel";
 
 interface LibraryProps {
   onLoadToDeck: (track: DJTrack, deck: "A" | "B") => void;
   customTracks: DJTrack[]; // the DJ's own links and the music brought by the AI
   setCustomTracks: React.Dispatch<React.SetStateAction<DJTrack[]>>;
-  savedTracks: DJTrack[]; // songs already played, latest first
+  savedTracks: DJTrack[]; // songs already played
   onPlaySaved: () => void;
   onRemoveSaved: (id: string) => void;
   liveDeck: "A" | "B" | null;
@@ -72,15 +71,18 @@ export const Library: React.FC<LibraryProps> = ({
     setGenreOverrides((prev) => ({ ...prev, [id]: newGenre }));
   };
 
-  // Genres list for filter pills
-  const genres = ["All", "House", "Synthwave", "Techno", "Reggaeton", "Lofi Hip Hop"];
-
-  // Merge presets and custom user tracks, applying any tapped BPM / edited genre overrides
-  const allTracks = [...customTracks, ...PRESET_TRACKS].map((t) => ({
+  // Applies any tapped BPM / edited genre
+  const allTracks = customTracks.map((t) => ({
     ...t,
     ...(bpmOverrides[t.id] ? { bpm: bpmOverrides[t.id] } : {}),
     ...(genreOverrides[t.id] !== undefined ? { genre: genreOverrides[t.id] } : {}),
   }));
+
+  // Filter pills: the most common genres in the library
+  const genreCounts = new Map<string, number>();
+  allTracks.forEach((t) => genreCounts.set(t.genre, (genreCounts.get(t.genre) || 0) + 1));
+  const genres = ["All", ...[...genreCounts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([genre]) => genre)];
+  if (!genres.includes(selectedGenre)) genres.push(selectedGenre);
 
   const previewTrack = allTracks.find((t) => t.id === previewTrackId);
 
@@ -129,7 +131,7 @@ export const Library: React.FC<LibraryProps> = ({
       youtubeId: ytId
     };
 
-    setCustomTracks([newTrack, ...customTracks]);
+    setCustomTracks([...customTracks, newTrack]);
     setCustomUrl("");
     setCustomTitle("");
     setCustomArtist("");
@@ -150,7 +152,7 @@ export const Library: React.FC<LibraryProps> = ({
             BIBLIOTECA DE PISTAS (DJ CRATE)
           </div>
           <p className="text-xs text-zinc-500 mt-1">
-            Carga canciones de demostración o añade cualquier video musical directamente desde YouTube pegando el enlace.
+            Pídele música a la IA o añade cualquier video de YouTube pegando el enlace.
           </p>
         </div>
 
@@ -339,7 +341,7 @@ export const Library: React.FC<LibraryProps> = ({
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            ) : !PRESET_TRACKS.some((t) => t.id === track.id) && (
+                            ) : (
                               <button
                                 onClick={() => deleteCustomTrack(track.id)}
                                 className="p-1 text-zinc-600 hover:text-red-400 transition"
@@ -358,7 +360,9 @@ export const Library: React.FC<LibraryProps> = ({
                     <td colSpan={5} className="py-8 text-center text-zinc-600 text-xs italic">
                       {showSaved && savedTracks.length === 0
                         ? "Tu lista está vacía. Se irá armando con los temas que suenen."
-                        : "No se encontraron canciones. Añade una personalizada abajo."}
+                        : customTracks.length === 0
+                          ? "Tu biblioteca está vacía. Pídele música a la IA con COPILOTO IA o pega un enlace de YouTube."
+                          : "No se encontraron canciones con ese filtro."}
                     </td>
                   </tr>
                 )}

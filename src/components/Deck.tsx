@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, Music, SkipBack, SkipForward, Maximize2, Minimize2, AlertCircle, ArrowUpRight, Monitor } from "lucide-react";
 import { DJTrack } from "../types";
+import { calculatePlaybackRate } from "../playbackRate";
+import { IS_TV } from "../tv";
 
 interface DeckProps {
   id: "A" | "B";
@@ -87,6 +89,11 @@ export const Deck: React.FC<DeckProps> = ({
     };
   }, [isExpanded]);
 
+  // The effects below depend on the player itself: `playerRef` is a new object on every render,
+  // and repeating commands to the player several times a second makes the video stutter on a TV
+  const player = playerRef.current;
+  const refreshMs = IS_TV ? 500 : 100;
+
   const emergencyFileInputRef = useRef<HTMLInputElement>(null);
   const playerContainerId = `youtube-player-container-${id}`;
   const [currentTime, setCurrentTime] = useState(0);
@@ -165,26 +172,16 @@ export const Deck: React.FC<DeckProps> = ({
     if (screenMode === "local" && playerRef.current && typeof playerRef.current.setVolume === "function") {
       playerRef.current.setVolume(effectiveVolume);
     }
-  }, [effectiveVolume, playerRef, screenMode]);
+  }, [effectiveVolume, player, screenMode]);
 
   // Handle YouTube Playback speed matching
   useEffect(() => {
     if (screenMode === "local" && playerRef.current && typeof playerRef.current.setPlaybackRate === "function") {
-      // Map pitch percent (-10% to +10%) to YouTube rates: 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0
-      // 1.0 is neutral. A +10% is 1.10.
-      const multiplier = 1 + pitch / 100;
-      let rate = 1.0;
-      if (multiplier <= 0.4) rate = 0.25;
-      else if (multiplier <= 0.6) rate = 0.5;
-      else if (multiplier <= 0.85) rate = 0.75;
-      else if (multiplier <= 1.15) rate = 1.0;
-      else if (multiplier <= 1.35) rate = 1.25;
-      else if (multiplier <= 1.7) rate = 1.5;
-      else rate = 2.0;
-
-      playerRef.current.setPlaybackRate(rate);
+      // YouTube only has a few fixed speeds; don't touch the player unless it has to change
+      const rate = calculatePlaybackRate(pitch);
+      if (playerRef.current.getPlaybackRate?.() !== rate) playerRef.current.setPlaybackRate(rate);
     }
-  }, [pitch, playerRef, screenMode]);
+  }, [pitch, player, screenMode, track?.id, isPlaying]);
 
   // Jog Wheel spin animation (independent of local/external)
   useEffect(() => {
@@ -192,11 +189,11 @@ export const Deck: React.FC<DeckProps> = ({
     if (isPlaying) {
       interval = setInterval(() => {
         if (!isDraggingJog.current) {
-          const deltaRot = (1 + pitch / 100) * 4;
+          const deltaRot = (1 + pitch / 100) * 0.04 * refreshMs;
           currentRotationRef.current = (currentRotationRef.current + deltaRot) % 360;
           setRotation(currentRotationRef.current);
         }
-      }, 100);
+      }, refreshMs);
     }
     return () => clearInterval(interval);
   }, [isPlaying, pitch]);
@@ -221,11 +218,11 @@ export const Deck: React.FC<DeckProps> = ({
             }
           }
         }
-      }, 100);
+      }, loopActive ? 100 : refreshMs);
     }
 
     return () => clearInterval(interval);
-  }, [isPlaying, loopActive, loopRange, playerRef, screenMode]);
+  }, [isPlaying, loopActive, loopRange, player, screenMode]);
 
   // Format seconds into digital display (MM:SS.CC)
   const formatTime = (secs: number) => {

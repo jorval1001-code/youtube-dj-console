@@ -5,6 +5,7 @@ interface ControlRequest {
   prompt?: string;
   currentState?: any;
   music?: any; // a ready-made search from a quick button: skips the first Gemini call
+  refill?: any; // the song on air and the latest ones: brings similar music for Auto DJ, instead of a prompt
   hasSaved?: boolean; // the DJ has a saved list: return the search without running it, so they can choose
   refresh?: unknown; // YouTube ids to check, instead of a prompt
   exclude?: unknown; // YouTube ids already brought, so asking again gives different songs
@@ -35,6 +36,29 @@ ${describeDeck("Deck A", state.deckA)}
 ${describeDeck("Deck B", state.deckB)}
 ${describeMixer(state.mixer)}
 User: ${JSON.stringify(prompt.slice(0, 500))}`;
+
+/** What to search so Auto DJ can go on with the same style and tempo. */
+async function planRefill(refill: any, gemini: string, usage: TokenUsage) {
+  const title = clean(refill.title);
+  const artist = clean(refill.artist);
+  const genre = /^youtube$/i.test(refill.genre) ? "" : clean(refill.genre);
+  const bpm = Math.round(Number(refill.bpm)) || 0;
+  const recent = (Array.isArray(refill.recent) ? refill.recent : []).slice(0, 12).map(clean).join("; ");
+  let query = `${genre || artist} ${genre ? "mejores canciones" : "mix"}`;
+  try {
+    const answer = await askGeminiJson(`A DJ is playing "${title}" by ${artist}${genre ? ` (${genre})` : ""}${bpm ? `, ${bpm} BPM` : ""}. Already played: ${recent || "nothing else"}.
+Write one YouTube search for more well-known songs of the same genre, language and tempo: the genre plus two or three other fitting artists. No BPM numbers, no "mix".
+Answer only with JSON: {"query":string}`, gemini, 12000, usage);
+    if (typeof answer.query === "string" && answer.query.trim()) query = answer.query;
+  } catch (err) {
+    console.warn("Gemini could not plan the refill, searching by genre:", err);
+  }
+  return {
+    music: { query, count: 8, longMixes: false, deck: null, play: false },
+    bpm,
+    prompt: `Songs to mix after "${title}" by ${artist}: same genre${genre ? ` (${genre})` : ""}${bpm ? `, close to ${bpm} BPM` : ""}. Not these: ${recent}`,
+  };
+}
 
 const SAYS_SAVED = /bibliotec|\blista|guardad|ya (escuch|son|pas)|library|playlist|saved/i;
 const SAYS_NEW = /nuev|\botr[oa]s?\b|distint|diferent|\bnew\b|different/i;
@@ -101,16 +125,19 @@ export async function runGeminiControl(
   }
   if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
   const usage: TokenUsage = { calls: 0, input: 0, output: 0 };
-  const prompt = String(body.prompt || "").trim();
+  const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage) : null;
+  const prompt = refill?.prompt ?? String(body.prompt || "").trim();
 
-  const result = body.music
+  const result = refill
+    ? { reasoning: "Agregando temas parecidos para que no se corte la música.", actions: [], music: refill.music }
+    : body.music
     ? { reasoning: "Buscando música nueva para ti.", actions: [], music: body.music }
     : keepToRequest(await askGeminiJson(buildPrompt(prompt, body.currentState), keys.gemini, 28000, usage), prompt);
 
   const { music } = result;
   if (typeof music?.query !== "string" || !music.query.trim()) return { ...result, music: null, usage };
 
-  if (body.hasSaved && !body.music && music.source !== "new") {
+  if (body.hasSaved && !refill && !body.music && music.source !== "new") {
     return { ...result, music: null, search: { ...music, query: music.query.trim() }, usage };
   }
 
@@ -125,6 +152,7 @@ export async function runGeminiControl(
         query: music.query.trim().slice(0, 150),
         count: Math.max(1, Math.min(15, Math.round(Number(music.count)) || 8)),
         longMixes: music.longMixes === true,
+        bpm: refill?.bpm || undefined,
         playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),
         exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
       };

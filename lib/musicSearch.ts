@@ -5,6 +5,7 @@ export interface MusicRequest {
   count: number;
   longMixes: boolean;
   exclude: Set<string>; // YouTube ids the DJ already has
+  bpm?: number; // keep to songs near this tempo
   playing: string[]; // titles on the decks, so "more like this" doesn't bring them again
 }
 
@@ -144,6 +145,11 @@ bpm: the beat people dance to (reggaeton about 90, not 180), 60-200, or 0 if unk
   // Only accept numbers that are really in the list, once each
   let chosen = picks.filter((p, i) => candidates[p[0]] && picks.findIndex((q) => q[0] === p[0]) === i);
   if (chosen.length === 0) chosen = candidates.map((_, i) => [i]);
+
+  if (request.bpm) {
+    const near = chosen.filter((p) => Math.abs(Number(p[4]) / request.bpm! - 1) <= 0.12);
+    if (near.length >= 3) chosen = near; // with fewer, a looser match beats running out of music
+  }
 
   return chosen.slice(0, request.count).map(([index, title, artist, genre, tempo]) => {
     const c = candidates[index];
