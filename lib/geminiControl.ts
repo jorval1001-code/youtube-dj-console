@@ -68,7 +68,7 @@ Current Mixer State:
 User request: "${prompt || "Haz algo interesante para mezclar estas canciones o recomendar una nueva"}"
 `;
 
-  const result = await askGeminiJson(systemPrompt, keys.gemini);
+  const result = await askGeminiJson(systemPrompt, keys.gemini, 28000);
   const { music } = result;
   if (typeof music?.query !== "string" || !music.query.trim()) return { ...result, music: null };
 

@@ -112,7 +112,7 @@ ${JSON.stringify(candidates)}
 Choose up to ${request.count} that best match, best first. Prefer official uploads. Never repeat a song
 (no covers, karaoke, lyric or live duplicates unless asked for).
 Answer only with JSON: {"tracks":[{"youtubeId":"...","title":"clean song title","artist":"artist","genre":"short genre","bpm":number}]}
-bpm is the song's real tempo between 60 and 200, or 0 if you don't know it.`, keys.gemini);
+bpm is the song's real tempo between 60 and 200, or 0 if you don't know it.`, keys.gemini, 12000);
     if (Array.isArray(answer.tracks)) picks = answer.tracks;
   } catch (err) {
     console.warn("Gemini could not rank the results, using YouTube's order:", err);
