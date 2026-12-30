@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Builds and signs public/tv.apk with the plain Android SDK tools (no Gradle).
+# Builds and signs an app with the plain Android SDK tools (no Gradle):
+#   build.sh        -> public/tv.apk       (android-tv/)
+#   build.sh phone  -> public/celular.apk  (android-phone/, with the icon of android-tv/)
 # Needs: JDK 17+, ANDROID_HOME (default C:/Android/Sdk), and the signing key in android-release/
-# (git-ignored). Keep that key: without it, installed TVs cannot update to a new APK.
-# For each release, raise versionCode in AndroidManifest.xml.
+# (git-ignored). Keep that key: without it, installed devices cannot update to a new APK.
+# For each release, raise versionCode in the app's AndroidManifest.xml.
 set -euo pipefail
-cd "$(dirname "$0")"
+APP="${1:-tv}"
+case "$APP" in tv) APK=tv.apk ;; phone) APK=celular.apk ;; *) echo "Unknown app: $APP"; exit 1 ;; esac
+cd "$(dirname "$0")/../android-$APP"
 SDK="${ANDROID_HOME:-C:/Android/Sdk}"
 BT="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-34/android.jar"
@@ -19,12 +23,12 @@ if [ ! -f "$KEYS/tv.keystore" ]; then
 fi
 
 rm -rf build && mkdir -p build/classes build/dex
-"$BT/aapt2.exe" compile --dir res -o build/res.zip
+"$BT/aapt2.exe" compile --dir ../android-tv/res -o build/res.zip
 "$BT/aapt2.exe" link build/res.zip -I "$JAR" --manifest AndroidManifest.xml -o build/base.apk
 javac --release 11 -encoding UTF-8 -Xlint:-options -cp "$JAR" -d build/classes $(find src -name '*.java')
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 21 --lib "$JAR" --output build/dex $(find build/classes -name '*.class')
 (cd build/dex && jar uf ../base.apk classes.dex)
 "$BT/zipalign.exe" -f 4 build/base.apk build/aligned.apk
-java -jar "$BT/lib/apksigner.jar" sign --ks "$KEYS/tv.keystore" --ks-pass "file:$KEYS/tv.password" --out ../public/tv.apk build/aligned.apk
-rm -f ../public/tv.apk.idsig
-echo "OK public/tv.apk"
+java -jar "$BT/lib/apksigner.jar" sign --ks "$KEYS/tv.keystore" --ks-pass "file:$KEYS/tv.password" --out ../public/$APK build/aligned.apk
+rm -f ../public/$APK.idsig
+echo "OK public/$APK"

@@ -44,7 +44,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
           // Real files and API routes, not pages of the app
-          navigateFallbackDenylist: [/^\/tv/, /\.apk$/, /^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/tv/, /^\/celular/, /\.apk$/, /^\/api\//, /^\/\.well-known\//],
         },
       }),
     ],

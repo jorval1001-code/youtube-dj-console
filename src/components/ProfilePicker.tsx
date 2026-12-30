@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Disc, Pencil, Plus } from "lucide-react";
 import { MAX_NAME_LENGTH, MAX_PROFILES, PROFILE_COLORS, Profile, deleteProfileData, loadProfiles, saveProfiles } from "../profiles";
 import { HolidayLights } from "./Holiday";
+import { BraveLink } from "./BraveLink";
 
 export const ProfilePicker: React.FC<{ onEnter: (profile: Profile) => void }> = ({ onEnter }) => {
   const [profiles, setProfiles] = useState(loadProfiles);
@@ -66,6 +67,8 @@ export const ProfilePicker: React.FC<{ onEnter: (profile: Profile) => void }> = 
           <h1 className="text-2xl font-black">¿Quién pone la música?</h1>
           <p className="text-sm text-zinc-400 mt-1">Cada perfil tiene su propia lista de temas e historial en este aparato.</p>
         </div>
+
+        <BraveLink />
 
         {profiles.length > 0 && (
           <div className="flex flex-wrap justify-center gap-5">

@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, Radio, Tv } from "lucide-react";
+import { Smartphone, Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
 import { Deck } from "./components/Deck";
 import { Mixer } from "./components/Mixer";
@@ -10,6 +10,7 @@ import { calculatePlaybackRate } from "./playbackRate";
 import { IS_TV } from "./tv";
 import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
+import { BraveLink } from "./components/BraveLink";
 import { setBusy } from "./update";
 import { HolidayGreeting, HolidayLights, SantaHat, Snow } from "./components/Holiday";
 import { MusicSearch, findSaved, isSimilar, shuffle } from "./savedList";
@@ -1927,6 +1928,19 @@ export default function App({ profileName }: { profileName: string }) {
             <Tv className="w-3.5 h-3.5 text-cyan-400" />
             APP PARA TV
           </a>
+
+          <a
+            href="/celular/"
+            className="hide-on-tv flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900 text-xs font-mono font-bold rounded-lg border border-zinc-800 text-zinc-300 hover:text-white transition shadow-sm"
+            title="Descargar la app para celulares Android"
+            target="_blank"
+            rel="noopener"
+          >
+            <Smartphone className="w-3.5 h-3.5 text-cyan-400" />
+            APP PARA CELULAR
+          </a>
+
+          <BraveLink />
 
           <button
             type="button"
