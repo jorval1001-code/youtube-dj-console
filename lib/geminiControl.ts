@@ -47,7 +47,9 @@ function keepToRequest(result: any, prompt: string) {
 
   // A song that wasn't said to be in the library has to be searched for
   const load = actions.find((a: any) => a?.action === "loadTrack" && a.value);
-  if (load && !SAYS_SAVED.test(prompt)) {
+  if (load && music?.query && SAYS_SAVED.test(prompt)) {
+    actions = actions.filter((a: any) => a?.action !== "loadTrack"); // the saved list already covers it
+  } else if (load && !SAYS_SAVED.test(prompt)) {
     const plays = (a: any) => a?.action === "play" && a.target === load.target;
     music = music?.query ? music : {
       query: String(load.value),
