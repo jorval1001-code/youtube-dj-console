@@ -10,6 +10,7 @@ import { calculatePlaybackRate } from "./playbackRate";
 import { IS_TV } from "./tv";
 import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
+import { setBusy } from "./update";
 import { HolidayGreeting, HolidayLights, SantaHat, Snow } from "./components/Holiday";
 import { MusicSearch, findSaved, isSimilar, shuffle } from "./savedList";
 
@@ -138,6 +139,9 @@ export default function App({ profileName }: { profileName: string }) {
       localStorage.setItem(profileKey(LS_ORDER_KEY), "oldest-first");
     } catch {}
   }, [customTracks]);
+
+  const hasWork = !!trackA || !!trackB || isGeminiLoading || !!geminiPrompt;
+  useEffect(() => setBusy(hasWork), [hasWork]);
 
   // --- Saved list: every song that has been played, by id, with when it last was ---
   const [playedAt, setPlayedAt] = useState<Record<string, number>>(() => {
