@@ -1195,13 +1195,13 @@ export default function App() {
   // --- Saved list or new search? The DJ chooses when both are possible ---
   const [aiQuestions, setAiQuestions] = useState<{ prompt: string; search: MusicSearch; tracks: DJTrack[] }[]>([]);
 
-  const savedFor = (search: MusicSearch) => {
+  const savedFor = (search: MusicSearch, includeOnDecks = search.count === 1) => {
     let genres: Record<string, string> = {};
     try { genres = JSON.parse(localStorage.getItem(LS_GENRE_OVERRIDES_KEY) || "{}"); } catch {}
     const onDecks = [trackA?.id, trackB?.id];
     return findSaved(
       savedTracks
-        .filter((t) => search.count === 1 || !onDecks.includes(t.id))
+        .filter((t) => includeOnDecks || !onDecks.includes(t.id))
         .map((t) => ({ ...t, genre: genres[t.id] ?? t.genre })),
       search.match
     );
@@ -1218,6 +1218,10 @@ export default function App() {
     if (search.source === "new") return false;
     const tracks = savedFor(search);
     if (tracks.length === 0) {
+      if (search.source === "saved" && savedFor(search, true).length > 0) {
+        showAiToast("De tu lista guardada, lo que encaja ya está en los decks.");
+        return true;
+      }
       if (search.source === "saved") showAiToast("No hay nada así en tu lista guardada. Busco en YouTube.");
       return false;
     }

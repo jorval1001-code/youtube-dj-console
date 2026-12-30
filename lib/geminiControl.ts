@@ -40,6 +40,12 @@ const SAYS_SAVED = /bibliotec|\blista|guardad|ya (escuch|son|pas)|library|playli
 const SAYS_NEW = /nuev|\botr[oa]s?\b|distint|diferent|\bnew\b|different/i;
 const SAYS_DECK = /deck|plato|bandeja|\blado\b/i;
 
+const plain = (text: unknown) => String(text ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+// Whether at least one real word of `value` is in what the DJ wrote
+const wasSaid = (value: unknown, prompt: string) =>
+  plain(value).split(/[^a-z0-9ñ]+/).some((w) => w.length > 2 && plain(prompt).includes(w));
+
 /** Gemini guesses at things nobody said; these three are taken only from the DJ's own words. */
 function keepToRequest(result: any, prompt: string) {
   let music = result.music;
@@ -66,7 +72,11 @@ function keepToRequest(result: any, prompt: string) {
 
   if (music) {
     const source = SAYS_NEW.test(prompt) ? "new" : SAYS_SAVED.test(prompt) ? "saved" : null;
-    music = { ...music, source, deck: SAYS_DECK.test(prompt) ? music.deck : null };
+    const said = (value: unknown) => (wasSaid(value, prompt) ? value : null);
+    const { song, artist, genre } = music.match || {};
+    // From the saved list only what was asked: "play my list" is all of it, not the style Gemini imagines
+    const match = source === "saved" ? { song: said(song), artist: said(artist), genre: said(genre) } : music.match;
+    music = { ...music, source, match, deck: SAYS_DECK.test(prompt) ? music.deck : null };
   }
   return { ...result, actions, music };
 }
