@@ -11,6 +11,10 @@ import { calculatePlaybackRate } from "./playbackRate";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
 const MAX_HISTORY_ENTRIES = 60;
+const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
+const MAX_AI_TRACKS = 100;
+const AI_TRACK_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const isFreshTrack = (t: DJTrack) => !t.addedAt || Date.now() - t.addedAt < AI_TRACK_MAX_AGE_MS;
 
 declare global {
   interface Window {
@@ -45,7 +49,7 @@ export default function App() {
   const [showAiCopilot, setShowAiCopilot] = useState(false);
   const [geminiPrompt, setGeminiPrompt] = useState("");
   const [isGeminiLoading, setIsGeminiLoading] = useState(false);
-  const [geminiResponse, setGeminiResponse] = useState<{ reasoning: string; actions: any[] } | null>(null);
+  const [geminiResponse, setGeminiResponse] = useState<{ reasoning: string; actions: any[]; music?: { tracks: DJTrack[]; error: string | null } | null } | null>(null);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [geminiHistory, setGeminiHistory] = useState<Array<{ prompt: string; reasoning: string; timestamp: string }>>([]);
 
@@ -86,7 +90,7 @@ export default function App() {
   const [playbackHistory, setPlaybackHistory] = useState<HistoryEntry[]>(() => {
     try {
       const raw = localStorage.getItem(LS_PLAYBACK_HISTORY_KEY);
-      return raw ? (JSON.parse(raw) as HistoryEntry[]) : [];
+      return raw ? (JSON.parse(raw) as HistoryEntry[]).filter((e) => isFreshTrack(e.track)) : [];
     } catch {
       return [];
     }
@@ -118,11 +122,27 @@ export default function App() {
 
   const handleClearHistory = () => setPlaybackHistory([]);
 
+  // --- Library: built-in tracks plus the DJ's own links and the music brought by the AI ---
+  const [customTracks, setCustomTracks] = useState<DJTrack[]>(() => {
+    try {
+      return (JSON.parse(localStorage.getItem(LS_CUSTOM_TRACKS_KEY) || "[]") as DJTrack[]).filter(isFreshTrack);
+    } catch {
+      return [];
+    }
+  });
+  const libraryTracks = [...customTracks, ...PRESET_TRACKS];
+
+  useEffect(() => {
+    try { localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks)); } catch {}
+  }, [customTracks]);
+
   // --- Auto DJ (continuous automatic mixing) States ---
   const [isAutoDjOn, setIsAutoDjOn] = useState(false);
   const [autoDjStatus, setAutoDjStatus] = useState("");
   const autoDjActiveDeckRef = useRef<"A" | "B" | null>(null);
   const autoDjTransitioningRef = useRef(false);
+  const autoDjPlaylistRef = useRef<DJTrack[]>([]); // music brought by the AI, played in order first
+  const autoDjMixNowRef = useRef(false); // the DJ asked for new music: don't wait for the song to end
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set());
   const autoDjCrossfadeTimerRef = useRef<number | null>(null);
   const autoDjTickRef = useRef<() => void>(() => {});
@@ -958,7 +978,7 @@ export default function App() {
           } else if (act.action === "setPitch") {
             setPitchA(Math.max(-10, Math.min(10, act.value)));
           } else if (act.action === "loadTrack") {
-            const found = PRESET_TRACKS.find(
+            const found = libraryTracks.find(
               (t) =>
                 t.id === act.value ||
                 t.title.toLowerCase().includes(act.value.toLowerCase()) ||
@@ -978,7 +998,7 @@ export default function App() {
           } else if (act.action === "setPitch") {
             setPitchB(Math.max(-10, Math.min(10, act.value)));
           } else if (act.action === "loadTrack") {
-            const found = PRESET_TRACKS.find(
+            const found = libraryTracks.find(
               (t) =>
                 t.id === act.value ||
                 t.title.toLowerCase().includes(act.value.toLowerCase()) ||
@@ -1033,6 +1053,45 @@ export default function App() {
     });
   };
 
+  // Adds the music the AI found to the library and, if asked, plays it
+  const applyFoundMusic = (music: { tracks: DJTrack[]; play: boolean; deck: "A" | "B" | null }) => {
+    const tracks = music.tracks.map((t) => ({ ...t, addedAt: Date.now() }));
+    if (tracks.length === 0) return;
+    const newIds = new Set(tracks.map((t) => t.id));
+    setCustomTracks((prev) => {
+      const others = prev.filter((t) => !newIds.has(t.id));
+      const own = others.filter((t) => !t.addedAt); // the DJ's own links are never dropped
+      return [...tracks, ...others.filter((t) => t.addedAt).slice(0, MAX_AI_TRACKS - tracks.length), ...own];
+    });
+
+    if (music.deck) {
+      handleLoadTrack(tracks[0], music.deck);
+      if (music.play && !autoDjActiveDeckRef.current) window.setTimeout(() => startDeck(music.deck!), 500);
+      return;
+    }
+    if (!music.play) return;
+
+    const [first, ...rest] = tracks;
+    tracks.forEach((t) => autoDjPlayedIdsRef.current.delete(t.id));
+    const wasIdle = !autoDjActiveDeckRef.current && !isPlayingA && !isPlayingB;
+    if (!autoDjActiveDeckRef.current) startAutoDj(first);
+    if (!wasIdle) {
+      // Something is already on: bring the new music in with a mix right away
+      handleLoadTrack(first, autoDjActiveDeckRef.current === "A" ? "B" : "A");
+      autoDjMixNowRef.current = true;
+    }
+    autoDjPlaylistRef.current = rest;
+  };
+
+  // The answer can take a while, so act on the console as it is then, not as it was when asked
+  const applyGeminiRef = useRef<(data: any) => void>(() => {});
+  useEffect(() => {
+    applyGeminiRef.current = (data) => {
+      if (Array.isArray(data.actions)) executeGeminiActions(data.actions);
+      if (data.music) applyFoundMusic(data.music);
+    };
+  });
+
   const handleAskGemini = async (overridePrompt?: string) => {
     const activePrompt = overridePrompt || geminiPrompt;
     if (!activePrompt.trim() && !overridePrompt) return;
@@ -1042,7 +1101,7 @@ export default function App() {
 
     try {
       const currentState = {
-        library: PRESET_TRACKS,
+        library: libraryTracks.map(({ id, title, artist, bpm, genre }) => ({ id, title, artist, bpm, genre })),
         deckA: {
           track: trackA,
           isPlaying: isPlayingA,
@@ -1087,7 +1146,7 @@ export default function App() {
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
         const rawMessage = errBody?.error ? String(errBody.error) : "";
-        const isOverloaded = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(rawMessage);
+        const isOverloaded = res.status === 504 || /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|abort|timeout/i.test(rawMessage);
         throw new Error(
           isOverloaded
             ? "Gemini está saturado de solicitudes en este momento. Intenta de nuevo en unos segundos."
@@ -1109,9 +1168,7 @@ export default function App() {
         ]);
       }
 
-      if (data.actions && Array.isArray(data.actions)) {
-        executeGeminiActions(data.actions);
-      }
+      applyGeminiRef.current(data);
       
       setGeminiPrompt("");
     } catch (err: any) {
@@ -1152,8 +1209,7 @@ export default function App() {
   // BPM Auto Sync — adjusts the given deck's pitch to match the OTHER deck's actual BPM
   // (matches the button label "SYNC (TO {otherDeckBpm})" shown on each deck)
   const handleBpmSync = (deck: "A" | "B") => {
-    if (!trackA || !trackB) return;
-    if (trackA.isLocalFile || trackB.isLocalFile) return; // BPM unknown for local emergency files
+    if (!trackA?.bpm || !trackB?.bpm) return; // BPM unknown (local files, some AI finds)
     if (deck === "A") {
       const targetBpm = trackB.bpm * (1 + pitchB / 100);
       const neededPitch = (targetBpm / trackA.bpm - 1) * 100;
@@ -1182,7 +1238,12 @@ export default function App() {
 
   // Picks the closest track by BPM (with a genre-match bonus), avoiding recent repeats
   const pickNextAutoDjTrack = (fromTrack: DJTrack, excludeIds: Set<string>): DJTrack | null => {
-    const notSelf = PRESET_TRACKS.filter((t) => t.id !== fromTrack.id);
+    while (autoDjPlaylistRef.current.length > 0) {
+      const next = autoDjPlaylistRef.current.shift()!;
+      if (next.id !== fromTrack.id && !excludeIds.has(next.id)) return next;
+    }
+
+    const notSelf = libraryTracks.filter((t) => t.id !== fromTrack.id);
     const fresh = notSelf.filter((t) => !excludeIds.has(t.id));
     const pool = fresh.length > 0 ? fresh : notSelf;
     if (pool.length === 0) return null;
@@ -1326,6 +1387,12 @@ export default function App() {
     const leadTrack = leadDeck === "A" ? trackA : trackB;
     if (!leadTrack) return;
 
+    if (autoDjMixNowRef.current && !document.hidden) {
+      autoDjMixNowRef.current = false;
+      beginAutoDjTransition(leadDeck, leadTrack);
+      return;
+    }
+
     // The live video failed: move on instead of waiting for an end that never comes
     if (leadDeck === "A" ? videoErrorA : videoErrorB) {
       beginAutoDjTransition(leadDeck, leadTrack);
@@ -1363,21 +1430,27 @@ export default function App() {
     if (isAutoDjOn) {
       stopAutoDjTimer();
       autoDjQueuedRef.current = null;
+      autoDjPlaylistRef.current = [];
+      autoDjMixNowRef.current = false;
       autoDjTransitioningRef.current = false;
       autoDjActiveDeckRef.current = null;
       setIsAutoDjOn(false);
       setAutoDjStatus("");
       return;
     }
+    startAutoDj();
+  };
 
+  // With a `firstTrack`, an idle console starts with it instead of whatever was left loaded
+  const startAutoDj = (firstTrack?: DJTrack) => {
     let leadDeck: "A" | "B" | null = null;
     if (isPlayingA) leadDeck = "A";
     else if (isPlayingB) leadDeck = "B";
-    else if (trackA) leadDeck = "A";
-    else if (trackB) leadDeck = "B";
+    else if (!firstTrack && trackA) leadDeck = "A";
+    else if (!firstTrack && trackB) leadDeck = "B";
 
     if (!leadDeck) {
-      const starter = PRESET_TRACKS[Math.floor(Math.random() * PRESET_TRACKS.length)];
+      const starter = firstTrack ?? PRESET_TRACKS[Math.floor(Math.random() * PRESET_TRACKS.length)]; // known to work
       autoDjPlayedIdsRef.current = new Set([starter.id]);
       loadTrackToDeck(starter, "A");
       setCrossfader(-100);
@@ -1814,13 +1887,13 @@ export default function App() {
                   </div>
                   
                   <p className="text-xs text-zinc-400 font-sans leading-relaxed">
-                    Escribe una instrucción para la Inteligencia Artificial. Ella analizará la consola (BPM, EQ, filtros, faders y pistas) y ejecutará una secuencia de mezcla profesional en tiempo real.
+                    Pide música por género, artista, canción, ritmo o época y la IA la busca en YouTube. También puedes pedirle que mezcle o ajuste la consola.
                   </p>
                   
                   <div className="flex gap-2 relative">
                     <input
                       type="text"
-                      placeholder="ej. Sincroniza BPMs y haz transición gradual al Deck B, o pon un filtro..."
+                      placeholder="ej. Pon salsa de los 90, trae temas de Shakira, mezcla al Deck B..."
                       value={geminiPrompt}
                       onChange={(e) => setGeminiPrompt(e.target.value)}
                       onKeyDown={(e) => {
@@ -1846,7 +1919,7 @@ export default function App() {
                       ) : (
                         <>
                           <Send className="w-3.5 h-3.5" />
-                          MEZCLAR
+                          PEDIR
                         </>
                       )}
                     </button>
@@ -1855,13 +1928,16 @@ export default function App() {
                   {/* Quick Preset Commands Tags */}
                   <div>
                     <span className="text-[9px] font-mono text-zinc-500 uppercase tracking-widest block mb-2 font-bold">
-                      COMANDOS RÁPIDOS DE MEZCLA EN UN CLIC:
+                      PEDIDOS RÁPIDOS:
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {[
+                        { label: "🎵 Trae reggaetón", prompt: "Trae y reproduce reggaetón para bailar." },
+                        { label: "🪗 Trae cumbia", prompt: "Trae y reproduce cumbias conocidas." },
+                        { label: "🎸 Rock en español", prompt: "Trae y reproduce clásicos del rock en español." },
+                        { label: "➕ Más como esto", prompt: "Trae y reproduce más música parecida a la que está sonando ahora." },
                         { label: "⚡ Sincronizar y Mezclar", prompt: "Sincroniza los BPMs del Deck A y Deck B, y pon el crossfader en el centro." },
                         { label: "🔊 Transición Suave a B", prompt: "Haz una transición progresiva y suave del Deck A al Deck B, bajando poco a poco el volumen y los bajos del Deck A, y subiendo el Deck B." },
-                        { label: "🎧 Cargar Techno", prompt: "Busca y carga una pista de género Techno o Electronic en el Deck que esté vacío, y prepáralo para tocar." },
                         { label: "🎛️ Filtro de Agudos", prompt: "Sube el filtro de agudos (EQ High) del Deck activo para crear tensión antes de soltar el ritmo." },
                         { label: "🔇 Corte Rápido (Cut)", prompt: "Corta instantáneamente el sonido del Deck actual y pon todo el volumen en el otro deck." }
                       ].map((item, idx) => (
@@ -1900,6 +1976,21 @@ export default function App() {
                         <div className="text-[10px] text-purple-300 leading-relaxed font-sans">
                           {geminiResponse.reasoning}
                         </div>
+                        {geminiResponse.music?.error && (
+                          <div className="text-[10px] text-red-400" role="alert">{geminiResponse.music.error}</div>
+                        )}
+                        {!!geminiResponse.music?.tracks.length && (
+                          <div className="space-y-1" id="ai-found-music">
+                            <span className="text-[10px] text-green-400 block font-bold">
+                              {geminiResponse.music.tracks.length} EN TU BIBLIOTECA:
+                            </span>
+                            {geminiResponse.music.tracks.map((t) => (
+                              <div key={t.id} className="text-[10px] text-zinc-300 font-sans truncate">
+                                {t.title} · <span className="text-zinc-500">{t.artist}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         {geminiResponse.actions && geminiResponse.actions.length > 0 && (
                           <div className="space-y-1">
                             <span className="text-[8px] text-zinc-500 block uppercase font-bold">ACCIONES EJECUTADAS:</span>
@@ -1936,6 +2027,8 @@ export default function App() {
             <div id="media-library-crate">
               <Library
                 onLoadToDeck={handleLoadTrack}
+                customTracks={customTracks}
+                setCustomTracks={setCustomTracks}
                 liveDeck={isAutoDjOn ? autoDjActiveDeckRef.current : null}
                 currentTrackA={trackA}
                 currentTrackB={trackB}

@@ -281,7 +281,7 @@ export const Deck: React.FC<DeckProps> = ({
     } else {
       // Calculate loop duration in seconds: beats * (60 / BPM)
       // Modulate BPM based on current pitch
-      const actualBpm = track.bpm * (1 + pitch / 100);
+      const actualBpm = (track.bpm || 120) * (1 + pitch / 100); // assume 120 when unknown
       const loopDurationSecs = beats * (60 / actualBpm);
       
       const start = currentTime;
@@ -370,7 +370,7 @@ export const Deck: React.FC<DeckProps> = ({
   const cornerBorderClass = id === "A" ? "border-cyan-500/70" : "border-orange-500/70";
   const haloBorderClass = id === "A" ? "border-t-cyan-400" : "border-t-orange-400";
 
-  const currentBpm = track ? (track.isLocalFile ? "N/A" : (track.bpm * (1 + pitch / 100)).toFixed(1)) : "0.0";
+  const currentBpm = track ? (!track.bpm ? "N/A" : (track.bpm * (1 + pitch / 100)).toFixed(1)) : "0.0";
 
   return (
     <div className="@container bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between shadow-2xl relative overflow-hidden h-full" id={`deck-${id}`}>
@@ -464,7 +464,7 @@ export const Deck: React.FC<DeckProps> = ({
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500">BPM BASE</span>
-              <span className="text-zinc-300 font-bold">{track ? (track.isLocalFile ? "N/A" : track.bpm) : "0"}</span>
+              <span className="text-zinc-300 font-bold">{track ? track.bpm || "N/A" : "0"}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500">PITCH</span>
@@ -498,9 +498,9 @@ export const Deck: React.FC<DeckProps> = ({
           {/* Sync Button */}
           <button
             onClick={syncBpm}
-            disabled={!track || track.isLocalFile || otherDeckBpm <= 0}
+            disabled={!track?.bpm || otherDeckBpm <= 0}
             className={`w-full py-1 text-[9px] font-mono font-bold tracking-widest text-center border rounded uppercase transition-all flex items-center justify-center gap-1 ${
-              track && !track.isLocalFile && otherDeckBpm > 0
+              track?.bpm && otherDeckBpm > 0
                 ? "bg-zinc-800 border-zinc-700 text-zinc-300 hover:bg-zinc-700 hover:text-white"
                 : "bg-zinc-900 border-zinc-800 text-zinc-600 cursor-not-allowed"
             }`}

@@ -1,7 +1,13 @@
-import { GoogleGenAI } from "@google/genai";
+import { askGeminiJson } from "./gemini.js";
+import { findMusic } from "./musicSearch.js";
 
-export async function runGeminiControl(currentState: any, prompt: string, apiKey: string) {
-  const ai = new GoogleGenAI({ apiKey });
+export async function runGeminiControl(
+  currentState: any,
+  prompt: string,
+  keys: { gemini?: string; youtube?: string },
+  country?: string // two-letter code, to skip videos blocked where the DJ is
+) {
+  if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
 
   const systemPrompt = `You are "Gemini DJ AI Co-Pilot", a professional, smart assistant integrated directly into our virtual DJ console.
 Your job is to analyze the current state of the DJ console and output exact, valid control commands to transition, blend, adjust, or mix the tracks according to the user's request.
@@ -21,8 +27,20 @@ The JSON response MUST have exactly this schema:
     { "target": "mixer", "action": "setGainA" | "setGainB", "value": number } // range [0, 100]
     { "target": "mixer", "action": "setFilterA" | "setFilterB", "value": number } // range [-50, 50]
     { "target": "mixer", "action": "setEqHighA" | "setEqHighB" | "setEqMidA" | "setEqMidB" | "setEqLowA" | "setEqLowB", "value": number } // range [-12, 12]
-  ]
+  ],
+  "music": null | {
+    "query": string,       // YouTube search text for real songs: artist, song, genre, mood, rhythm, era...
+    "count": number,       // songs to bring: 1 for one specific song, otherwise 8 unless the user says how many (max 15)
+    "longMixes": boolean,  // true only if the user wants long sets or compilations
+    "deck": "A" | "B" | null, // only if the user names a deck
+    "play": boolean        // true if the user wants to hear it ("pon", "reproduce", "quiero escuchar"), false if only to bring or search it
+  }
 }
+
+Use "music" whenever the user asks for music that is not in the library: a genre, singer, band, song, rhythm, BPM, mood or era.
+You CAN bring any song: the console searches YouTube with your query. Then leave "actions" empty unless the user also asks for mixer
+changes, never use loadTrack for that music, and make "reasoning" say what you are looking for (you have not seen the results yet).
+Use null when the user only wants to mix or adjust what is loaded.
 
 Available tracks in Library:
 ${JSON.stringify(currentState.library || [])}
@@ -50,29 +68,24 @@ Current Mixer State:
 User request: "${prompt || "Haz algo interesante para mezclar estas canciones o recomendar una nueva"}"
 `;
 
-  // Gemini occasionally returns transient 503/429 "high demand" errors that clear up within
-  // seconds — retry once with a short backoff instead of surfacing those as a hard failure.
-  // Kept short/single so total latency stays well under the serverless function's time limit.
-  const maxAttempts = 2;
-  let lastError: unknown;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
-        contents: systemPrompt,
-        config: {
-          responseMimeType: "application/json",
-        },
-      });
+  const result = await askGeminiJson(systemPrompt, keys.gemini);
+  const { music } = result;
+  if (typeof music?.query !== "string" || !music.query.trim()) return { ...result, music: null };
 
-      const responseText = response.text || "{}";
-      return JSON.parse(responseText);
-    } catch (err: any) {
-      lastError = err;
-      const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(String(err?.message));
-      if (!isTransient || attempt === maxAttempts - 1) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 700));
-    }
+  const wanted = { play: music.play === true, deck: music.deck === "A" || music.deck === "B" ? music.deck : null };
+  if (!keys.youtube) {
+    return { ...result, music: { ...wanted, tracks: [], error: "Falta configurar YOUTUBE_API_KEY para buscar música en YouTube." } };
   }
-  throw lastError;
+  try {
+    const request = {
+      query: music.query.trim().slice(0, 150),
+      count: Math.max(1, Math.min(15, Math.round(Number(music.count)) || 8)),
+      longMixes: music.longMixes === true,
+    };
+    const tracks = await findMusic(request, prompt, { gemini: keys.gemini, youtube: keys.youtube }, country);
+    return { ...result, music: { ...wanted, tracks, error: tracks.length ? null : "No encontré videos que se puedan reproducir aquí. Prueba con otro pedido." } };
+  } catch (err: any) {
+    console.error("Music search failed:", err);
+    return { ...result, music: { ...wanted, tracks: [], error: err.name === "TimeoutError" ? "YouTube tardó demasiado. Intenta de nuevo." : err.message } };
+  }
 }

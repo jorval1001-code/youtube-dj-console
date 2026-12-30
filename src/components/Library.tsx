@@ -6,13 +6,14 @@ import { PreviewPanel } from "./PreviewPanel";
 
 interface LibraryProps {
   onLoadToDeck: (track: DJTrack, deck: "A" | "B") => void;
+  customTracks: DJTrack[]; // the DJ's own links and the music brought by the AI
+  setCustomTracks: React.Dispatch<React.SetStateAction<DJTrack[]>>;
   liveDeck: "A" | "B" | null;
   currentTrackA: DJTrack | null;
   currentTrackB: DJTrack | null;
 }
 
-// localStorage keys — keeps custom YouTube links, BPM & genre edits across reloads/sessions
-const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
+// localStorage keys — keeps BPM & genre edits across reloads/sessions
 const LS_BPM_OVERRIDES_KEY = "ytdj_bpm_overrides";
 const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides";
 
@@ -27,6 +28,8 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 
 export const Library: React.FC<LibraryProps> = ({
   onLoadToDeck,
+  customTracks,
+  setCustomTracks,
   liveDeck,
   currentTrackA,
   currentTrackB
@@ -38,7 +41,6 @@ export const Library: React.FC<LibraryProps> = ({
   const [customTitle, setCustomTitle] = useState("");
   const [customArtist, setCustomArtist] = useState("");
   const [customGenre, setCustomGenre] = useState("Electronic");
-  const [customTracks, setCustomTracks] = useState<DJTrack[]>(() => loadFromStorage(LS_CUSTOM_TRACKS_KEY, []));
 
   // BPM values tapped/confirmed in the preview panel, keyed by track id
   const [bpmOverrides, setBpmOverrides] = useState<Record<string, number>>(() =>
@@ -50,11 +52,7 @@ export const Library: React.FC<LibraryProps> = ({
   );
   const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
 
-  // Persist custom links + BPM/genre overrides locally so the DJ doesn't have to re-add them next time
-  useEffect(() => {
-    try { localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks)); } catch {}
-  }, [customTracks]);
-
+  // Persist BPM/genre overrides locally so the DJ doesn't have to re-add them next time
   useEffect(() => {
     try { localStorage.setItem(LS_BPM_OVERRIDES_KEY, JSON.stringify(bpmOverrides)); } catch {}
   }, [bpmOverrides]);
@@ -71,7 +69,7 @@ export const Library: React.FC<LibraryProps> = ({
   const genres = ["All", "House", "Synthwave", "Techno", "Reggaeton", "Lofi Hip Hop"];
 
   // Merge presets and custom user tracks, applying any tapped BPM / edited genre overrides
-  const allTracks = [...PRESET_TRACKS, ...customTracks].map((t) => ({
+  const allTracks = [...customTracks, ...PRESET_TRACKS].map((t) => ({
     ...t,
     ...(bpmOverrides[t.id] ? { bpm: bpmOverrides[t.id] } : {}),
     ...(genreOverrides[t.id] !== undefined ? { genre: genreOverrides[t.id] } : {}),
@@ -297,7 +295,7 @@ export const Library: React.FC<LibraryProps> = ({
                             >
                               <span className="hidden sm:inline">+ </span>DECK B
                             </button>
-                            {track.id.startsWith("custom-") && (
+                            {!PRESET_TRACKS.some((t) => t.id === track.id) && (
                               <button
                                 onClick={() => deleteCustomTrack(track.id)}
                                 className="p-1 text-zinc-600 hover:text-red-400 transition"
