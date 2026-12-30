@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio, Tv } from "lucide-react";
 import { DJTrack } from "./types";
 import { PRESET_TRACKS } from "./data/tracks";
@@ -8,11 +8,16 @@ import { Library } from "./components/Library";
 import { History, HistoryEntry } from "./components/History";
 import { ExternalPlayerView, SYNC_CHANNEL } from "./components/ExternalPlayerView";
 import { calculatePlaybackRate } from "./playbackRate";
+import { MusicSearch, findSaved, shuffle } from "./savedList";
 
 const LS_PLAYBACK_HISTORY_KEY = "ytdj_playback_history";
 const MAX_HISTORY_ENTRIES = 60;
 const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
-const MAX_AI_TRACKS = 100;
+const LS_PLAYED_KEY = "ytdj_played_tracks";
+const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides"; // written by the library
+const PLAYED_AFTER_MS = 10000; // a song joins the saved list after sounding this long
+const MAX_AI_TRACKS = 200;
+const AI_TRACK_REFRESH_MS = 24 * 60 * 60 * 1000;
 const AI_TRACK_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const isFreshTrack = (t: DJTrack) => !t.addedAt || Date.now() - t.addedAt < AI_TRACK_MAX_AGE_MS;
 
@@ -140,6 +145,52 @@ export default function App() {
     try { localStorage.setItem(LS_CUSTOM_TRACKS_KEY, JSON.stringify(customTracks)); } catch {}
   }, [customTracks]);
 
+  // --- Saved list: every song that has been played, by id, with when it last was ---
+  const [playedAt, setPlayedAt] = useState<Record<string, number>>(() => {
+    try {
+      const saved = localStorage.getItem(LS_PLAYED_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return Object.fromEntries([...playbackHistory].reverse().map((e) => [e.track.id, e.playedAt]));
+  });
+  const savedTracks = libraryTracks
+    .filter((t) => playedAt[t.id])
+    .sort((a, b) => playedAt[b.id] - playedAt[a.id]);
+
+  useEffect(() => {
+    try { localStorage.setItem(LS_PLAYED_KEY, JSON.stringify(playedAt)); } catch {}
+  }, [playedAt]);
+
+  const forgetPlayed = (id: string) =>
+    setPlayedAt((prev) => {
+      const { [id]: _, ...rest } = prev;
+      return rest;
+    });
+
+  // YouTube data may be kept for 30 days unless it is checked again, so check it daily.
+  // This also drops the videos that were taken down.
+  useEffect(() => {
+    const due = customTracks.filter((t) => t.addedAt && Date.now() - t.addedAt > AI_TRACK_REFRESH_MS);
+    if (due.length === 0) return;
+    fetch("/api/gemini-control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh: due.map((t) => t.youtubeId) }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!Array.isArray(data?.available)) return; // try again next time
+        const checked = new Set(due.map((t) => t.id));
+        const available = new Set(data.available);
+        setCustomTracks((prev) =>
+          prev
+            .filter((t) => !checked.has(t.id) || available.has(t.youtubeId))
+            .map((t) => (checked.has(t.id) ? { ...t, addedAt: Date.now() } : t))
+        );
+      })
+      .catch(() => {});
+  }, []);
+
   // --- Auto DJ (continuous automatic mixing) States ---
   const [isAutoDjOn, setIsAutoDjOn] = useState(false);
   const [autoDjStatus, setAutoDjStatus] = useState("");
@@ -180,10 +231,11 @@ export default function App() {
   const pendingPlayRef = useRef({ A: false, B: false });
   const pendingLoadRef = useRef<Record<"A" | "B", { videoId: string; startSeconds: number } | null>>({ A: null, B: null });
   // Latest values for timers, which would otherwise see the state from when they were created
-  const liveRef = useRef({ playing: { A: false, B: false }, mode: { A: "local", B: "local" } });
+  const liveRef = useRef({ playing: { A: false, B: false }, mode: { A: "local", B: "local" }, track: { A: null as DJTrack | null, B: null as DJTrack | null } });
   liveRef.current = {
     playing: { A: isPlayingA, B: isPlayingB },
     mode: { A: screenModeA, B: screenModeB },
+    track: { A: trackA, B: trackB },
   };
 
   // Emergency local MP3 playback (offline fallback when YouTube streaming is unavailable)
@@ -835,6 +887,8 @@ export default function App() {
             if (deckId === "A") { setVideoErrorA(true); setIsPlayingA(false); }
             else { setVideoErrorB(true); setIsPlayingB(false); }
 
+            const failed = liveRef.current.track[deckId];
+            if (failed) forgetPlayed(failed.id);
             autoDjErrorRef.current(deckId);
           }
         }
@@ -1069,9 +1123,17 @@ export default function App() {
     setCustomTracks((prev) => {
       const others = prev.filter((t) => !newIds.has(t.id));
       const own = others.filter((t) => !t.addedAt); // the DJ's own links are never dropped
-      return [...tracks, ...others.filter((t) => t.addedAt).slice(0, MAX_AI_TRACKS - tracks.length), ...own];
+      const brought = others.filter((t) => t.addedAt);
+      const kept = new Set(
+        [...brought.filter((t) => playedAt[t.id]), ...brought.filter((t) => !playedAt[t.id])] // the saved list goes last
+          .slice(0, MAX_AI_TRACKS - tracks.length)
+      );
+      return [...tracks, ...brought.filter((t) => kept.has(t)), ...own];
     });
+    playMusic(tracks, music);
+  };
 
+  const playMusic = (tracks: DJTrack[], music: { play: boolean; deck: "A" | "B" | null }) => {
     if (music.deck) {
       handleLoadTrack(tracks[0], music.deck);
       if (music.play && !autoDjActiveDeckRef.current) window.setTimeout(() => startDeck(music.deck!), 500);
@@ -1116,6 +1178,7 @@ export default function App() {
     });
     return {
       ...request,
+      hasSaved: savedTracks.length > 0,
       exclude: customTracks.filter((t) => t.addedAt).map((t) => t.youtubeId),
       currentState: {
         deckA: deckInfo(trackA, isPlayingA, volA, pitchA),
@@ -1128,6 +1191,52 @@ export default function App() {
   useEffect(() => {
     buildAiRequestRef.current = buildAiRequest;
   });
+
+  // --- Saved list or new search? The DJ chooses when both are possible ---
+  const [aiQuestions, setAiQuestions] = useState<{ prompt: string; search: MusicSearch; tracks: DJTrack[] }[]>([]);
+
+  const savedFor = (search: MusicSearch) => {
+    let genres: Record<string, string> = {};
+    try { genres = JSON.parse(localStorage.getItem(LS_GENRE_OVERRIDES_KEY) || "{}"); } catch {}
+    const onDecks = [trackA?.id, trackB?.id];
+    return findSaved(
+      savedTracks
+        .filter((t) => search.count === 1 || !onDecks.includes(t.id))
+        .map((t) => ({ ...t, genre: genres[t.id] ?? t.genre })),
+      search.match
+    );
+  };
+
+  const playSaved = (tracks: DJTrack[], search?: MusicSearch) => {
+    const list = shuffle(tracks);
+    showAiToast(list.length === 1 ? `De tu lista guardada: ${list[0].title}` : `Sonando ${list.length} temas de tu lista guardada.`);
+    playMusic(list, { play: search?.count === 1 ? search.play : true, deck: search?.deck ?? null });
+  };
+
+  /** Uses the saved list or asks about it. False when there is nothing saved that fits. */
+  const offerSaved = (prompt: string, search: MusicSearch): boolean => {
+    if (search.source === "new") return false;
+    const tracks = savedFor(search);
+    if (tracks.length === 0) {
+      if (search.source === "saved") showAiToast("No hay nada así en tu lista guardada. Busco en YouTube.");
+      return false;
+    }
+    // Nothing to choose when it was asked for, or when it is one song that is already saved
+    if (search.source === "saved" || (search.count === 1 && search.match?.song)) playSaved(tracks, search);
+    else setAiQuestions((prev) => [...prev, { prompt, search, tracks }]);
+    return true;
+  };
+  const offerSavedRef = useRef(offerSaved);
+  useEffect(() => {
+    offerSavedRef.current = offerSaved;
+  });
+
+  const answerQuestion = (useSaved: boolean | null) => {
+    const [question] = aiQuestions;
+    setAiQuestions((prev) => prev.slice(1));
+    if (useSaved === true) playSaved(question.tracks, question.search);
+    if (useSaved === false) handleAskGemini(question.prompt, { ...question.search, source: "new" });
+  };
 
   const callAi = async (request: { prompt: string; music?: object }) => {
     const send = () =>
@@ -1172,15 +1281,36 @@ export default function App() {
 
   // Runs in the background: the console stays usable, the panel can be closed, and more requests
   // can be added meanwhile. They run one at a time so their changes don't cross.
-  const handleAskGemini = (prompt: string, music?: object) => {
+  const handleAskGemini = (prompt: string, music?: MusicSearch) => {
     const text = prompt.trim();
     if (!text) return;
+    if (music && offerSaved(text, music)) return;
     setAiPending((prev) => [...prev, text]);
 
     aiQueueRef.current = aiQueueRef.current.then(async () => {
       setGeminiError(null);
       try {
-        const data = await callAi({ prompt: text, music });
+        let data = await callAi({ prompt: text, music });
+        if (data.search) {
+          // The AI understood what music is wanted; see first if the saved list has it
+          if (offerSavedRef.current(text, data.search)) {
+            applyGeminiRef.current(data);
+            setGeminiResponse({ ...data, reasoning: "Tienes temas guardados que encajan con el pedido." });
+            return;
+          }
+          const first = data;
+          data = await callAi({ prompt: text, music: data.search });
+          data = {
+            ...data,
+            reasoning: first.reasoning,
+            actions: first.actions,
+            usage: {
+              calls: first.usage.calls + data.usage.calls,
+              input: first.usage.input + data.usage.input,
+              output: first.usage.output + data.usage.output,
+            },
+          };
+        }
         setGeminiResponse(data);
         if (data.reasoning) {
           setGeminiHistory((prev) => [
@@ -1290,8 +1420,32 @@ export default function App() {
   }, [hasExpandableVideo]);
 
   // Quick buttons with a fixed search: skips the AI call that would only write that same search
-  const askForMusic = (what: string, query: string) =>
-    handleAskGemini(`Trae y reproduce ${what}.`, { query, count: 8, longMixes: false, deck: null, play: true });
+  const askForMusic = (what: string, query: string, genre: string) =>
+    handleAskGemini(`Trae y reproduce ${what}.`, { query, count: 8, longMixes: false, deck: null, play: true, match: { genre } });
+
+  // Songs join the saved list once they have really been playing for a while
+  useEffect(() => {
+    const timers = ([[trackA, isPlayingA], [trackB, isPlayingB]] as const).map(([track, isPlaying]) =>
+      track && isPlaying && !track.isLocalFile
+        ? window.setTimeout(() => setPlayedAt((prev) => ({ ...prev, [track.id]: Date.now() })), PLAYED_AFTER_MS)
+        : undefined
+    );
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [trackA?.id, isPlayingA, trackB?.id, isPlayingB]);
+
+  // Notices go to the browser's top layer, and again on top when a video is enlarged
+  const noticesRef = useRef<HTMLDivElement>(null);
+  const hasNotices = !!aiToast || aiQuestions.length > 0;
+  const expandedKey = expandedDecks.join();
+  useLayoutEffect(() => {
+    const notices = noticesRef.current;
+    if (!hasNotices || !notices?.showPopover) return;
+    notices.setAttribute("popover", "manual");
+    notices.showPopover();
+    return () => {
+      if (notices.isConnected) notices.hidePopover();
+    };
+  }, [hasNotices, expandedKey]);
 
   // --- Login & Session Management ---
   const handleLogin = (e: any) => {
@@ -2047,9 +2201,9 @@ export default function App() {
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {[
-                        { label: "🎵 Trae reggaetón", run: () => askForMusic("reggaetón para bailar", "reggaeton para bailar exitos") },
-                        { label: "🪗 Trae cumbia", run: () => askForMusic("cumbias conocidas", "cumbias clasicas exitos") },
-                        { label: "🎸 Rock en español", run: () => askForMusic("clásicos del rock en español", "rock en español clasicos") },
+                        { label: "🎵 Trae reggaetón", run: () => askForMusic("reggaetón para bailar", "reggaeton para bailar exitos", "reggaeton") },
+                        { label: "🪗 Trae cumbia", run: () => askForMusic("cumbias conocidas", "cumbias clasicas exitos", "cumbia") },
+                        { label: "🎸 Rock en español", run: () => askForMusic("clásicos del rock en español", "rock en español clasicos", "rock español") },
                         { label: "➕ Más como esto", run: () => handleAskGemini("Trae y reproduce más música parecida a la que está sonando ahora.") },
                         { label: "⚡ Sincronizar y Mezclar", run: quickSync },
                         { label: "🔊 Transición Suave", run: quickFade },
@@ -2147,6 +2301,9 @@ export default function App() {
                 onLoadToDeck={handleLoadTrack}
                 customTracks={customTracks}
                 setCustomTracks={setCustomTracks}
+                savedTracks={savedTracks}
+                onPlaySaved={() => playSaved(savedTracks)}
+                onRemoveSaved={forgetPlayed}
                 liveDeck={isAutoDjOn ? autoDjActiveDeckRef.current : null}
                 currentTrackA={trackA}
                 currentTrackB={trackB}
@@ -2170,9 +2327,33 @@ export default function App() {
       </section>
 
       {/* AI result, visible wherever the DJ is and even with the panel closed */}
+      {hasNotices && (
+        <div
+          ref={noticesRef}
+          className="fixed z-50 m-0 p-0 border-0 bg-transparent text-white top-auto bottom-16 inset-x-4 w-auto sm:left-auto sm:w-96 space-y-2"
+          id="ai-notices"
+        >
+      {aiQuestions.length > 0 && (
+        <div className="rounded-xl border border-purple-600 bg-zinc-950 p-4 shadow-2xl space-y-3" role="alertdialog" aria-label="Elegir de dónde traer la música" id="ai-question">
+          <div className="flex items-start gap-2 text-sm">
+            <span className="flex-1">
+              {aiQuestions[0].tracks.length === 1 ? "Tienes 1 tema guardado" : `Tienes ${aiQuestions[0].tracks.length} temas guardados`} para "{aiQuestions[0].prompt}". ¿Uso tu lista o busco nuevos?
+            </span>
+            <button type="button" onClick={() => answerQuestion(null)} className="font-bold px-1" aria-label="Cancelar pedido">✕</button>
+          </div>
+          <div className="flex gap-2 text-xs font-bold">
+            <button type="button" onClick={() => answerQuestion(true)} className="flex-1 rounded-lg bg-purple-600 hover:bg-purple-500 px-3 py-3">
+              Usar mi lista ({aiQuestions[0].tracks.length})
+            </button>
+            <button type="button" onClick={() => answerQuestion(false)} className="flex-1 rounded-lg border border-zinc-600 hover:border-zinc-400 px-3 py-3">
+              Buscar nuevos
+            </button>
+          </div>
+        </div>
+      )}
       {aiToast && (
         <div
-          className={`fixed bottom-4 inset-x-4 sm:left-auto sm:max-w-sm z-50 flex items-start gap-2 rounded-xl border px-4 py-3 text-xs shadow-2xl bg-zinc-950 ${
+          className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-xs shadow-2xl bg-zinc-950 ${
             aiToast.isError ? "border-red-700 text-red-300" : "border-purple-600 text-zinc-100"
           }`}
           role={aiToast.isError ? "alert" : "status"}
@@ -2181,6 +2362,8 @@ export default function App() {
           <Cpu className="w-4 h-4 shrink-0" />
           <span className="flex-1">{aiToast.text}</span>
           <button type="button" onClick={() => setAiToast(null)} className="font-bold" aria-label="Cerrar aviso">✕</button>
+        </div>
+      )}
         </div>
       )}
 

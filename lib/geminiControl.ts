@@ -1,10 +1,12 @@
 import { askGeminiJson, TokenUsage } from "./gemini.js";
-import { findMusic, FoundTrack } from "./musicSearch.js";
+import { findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
 
 interface ControlRequest {
   prompt?: string;
   currentState?: any;
   music?: any; // a ready-made search from a quick button: skips the first Gemini call
+  hasSaved?: boolean; // the DJ has a saved list: return the search without running it, so they can choose
+  refresh?: unknown; // YouTube ids to check, instead of a prompt
   exclude?: unknown; // YouTube ids already brought, so asking again gives different songs
 }
 
@@ -24,11 +26,11 @@ const describeMixer = (mixer: any = {}) =>
     .join("");
 
 const buildPrompt = (prompt: string, state: any = {}) => `You control a two-deck DJ console. Answer only with JSON:
-{"reasoning":string,"actions":[{"target":string,"action":string,"value":any}],"music":null|{"query":string,"count":number,"longMixes":boolean,"deck":"A"|"B"|null,"play":boolean}}
+{"reasoning":string,"actions":[{"target":string,"action":string,"value":any}],"music":null|{"query":string,"count":number,"longMixes":boolean,"deck":"A"|"B"|null,"play":boolean,"source":"saved"|"new"|null,"match":{"song":string|null,"artist":string|null,"genre":string|null}}}
 reasoning: Spanish, at most 15 words, what you are doing.
-actions, target deckA|deckB: play, pause, setVolume 0..100, setPitch -10..10, loadTrack (value: title or artist, only if the user says it is in their library).
+actions, target deckA|deckB: play, pause, setVolume 0..100, setPitch -10..10, loadTrack (value: title or artist, only for one song the user says is in their library).
 actions, target mixer: setCrossfader -100(A)..100(B), setGainA|setGainB 0..100, setFilterA|setFilterB -50..50, setEqHighA|setEqHighB|setEqMidA|setEqMidB|setEqLowA|setEqLowB -12..12.
-music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs. count: 1 for one specific song, else 8 unless told (max 15). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
+music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs; for "more like this", its genre and era with other artists. count: 1 for one specific song, else 8 unless told (max 15). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. source: "saved" if they ask for their saved list or songs already played, "new" if they ask for new or different ones, else null. match: only what they named (genre in one or two words; for "more like this" the genre of what is playing), else null. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
 ${describeDeck("Deck A", state.deckA)}
 ${describeDeck("Deck B", state.deckB)}
 ${describeMixer(state.mixer)}
@@ -39,6 +41,11 @@ export async function runGeminiControl(
   keys: { gemini?: string; youtube?: string },
   country?: string // two-letter code, to skip videos blocked where the DJ is
 ) {
+  if (Array.isArray(body.refresh)) {
+    if (!keys.youtube) throw new Error("YOUTUBE_API_KEY is not defined in environment variables");
+    const ids = body.refresh.filter((id) => typeof id === "string" && /^[\w-]{11}$/.test(id)).slice(0, 200);
+    return { available: await stillAvailable(ids, keys.youtube) };
+  }
   if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
   const usage: TokenUsage = { calls: 0, input: 0, output: 0 };
   const prompt = String(body.prompt || "").trim();
@@ -49,6 +56,10 @@ export async function runGeminiControl(
 
   const { music } = result;
   if (typeof music?.query !== "string" || !music.query.trim()) return { ...result, music: null, usage };
+
+  if (body.hasSaved && !body.music && music.source !== "new") {
+    return { ...result, music: null, search: { ...music, query: music.query.trim() }, usage };
+  }
 
   const wanted = { play: music.play === true, deck: music.deck === "A" || music.deck === "B" ? music.deck : null };
   let tracks: FoundTrack[] = [];
@@ -61,6 +72,7 @@ export async function runGeminiControl(
         query: music.query.trim().slice(0, 150),
         count: Math.max(1, Math.min(15, Math.round(Number(music.count)) || 8)),
         longMixes: music.longMixes === true,
+        playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),
         exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
       };
       tracks = await findMusic(request, prompt, { gemini: keys.gemini, youtube: keys.youtube }, usage, country);

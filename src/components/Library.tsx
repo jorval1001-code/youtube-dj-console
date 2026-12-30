@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye } from "lucide-react";
+import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye, Play } from "lucide-react";
 import { DJTrack } from "../types";
 import { PRESET_TRACKS } from "../data/tracks";
 import { PreviewPanel } from "./PreviewPanel";
@@ -8,6 +8,9 @@ interface LibraryProps {
   onLoadToDeck: (track: DJTrack, deck: "A" | "B") => void;
   customTracks: DJTrack[]; // the DJ's own links and the music brought by the AI
   setCustomTracks: React.Dispatch<React.SetStateAction<DJTrack[]>>;
+  savedTracks: DJTrack[]; // songs already played, latest first
+  onPlaySaved: () => void;
+  onRemoveSaved: (id: string) => void;
   liveDeck: "A" | "B" | null;
   currentTrackA: DJTrack | null;
   currentTrackB: DJTrack | null;
@@ -30,12 +33,16 @@ export const Library: React.FC<LibraryProps> = ({
   onLoadToDeck,
   customTracks,
   setCustomTracks,
+  savedTracks,
+  onPlaySaved,
+  onRemoveSaved,
   liveDeck,
   currentTrackA,
   currentTrackB
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGenre, setSelectedGenre] = useState("All");
+  const [showSaved, setShowSaved] = useState(false);
   const [customUrl, setCustomUrl] = useState("");
   const [customBpm, setCustomBpm] = useState("128");
   const [customTitle, setCustomTitle] = useState("");
@@ -78,7 +85,10 @@ export const Library: React.FC<LibraryProps> = ({
   const previewTrack = allTracks.find((t) => t.id === previewTrackId);
 
   // Filter tracklist based on search query and genre pill selection
-  const filteredTracks = allTracks.filter((track) => {
+  const shownTracks = showSaved
+    ? savedTracks.flatMap((s) => allTracks.find((t) => t.id === s.id) ?? [])
+    : allTracks;
+  const filteredTracks = shownTracks.filter((track) => {
     const matchesSearch =
       track.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       track.artist.toLowerCase().includes(searchQuery.toLowerCase());
@@ -146,6 +156,18 @@ export const Library: React.FC<LibraryProps> = ({
 
         {/* Filter pills */}
         <div className="flex flex-wrap gap-1.5">
+          <button
+            onClick={() => setShowSaved(!showSaved)}
+            aria-pressed={showSaved}
+            id="btn-saved-list"
+            className={`px-3 py-1 text-[10px] font-mono font-bold uppercase rounded-full transition-all border ${
+              showSaved
+                ? "bg-purple-600 text-white border-purple-400"
+                : "bg-zinc-950 text-purple-300 border-purple-800 hover:border-purple-500"
+            }`}
+          >
+            ★ Mi lista ({savedTracks.length})
+          </button>
           {genres.map((g) => (
             <button
               key={g}
@@ -186,6 +208,20 @@ export const Library: React.FC<LibraryProps> = ({
               className="w-full bg-zinc-950 border border-zinc-800/80 rounded-xl py-2 pl-9 pr-4 text-xs font-mono text-zinc-200 placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-cyan-500 focus:border-cyan-500"
             />
           </div>
+
+          {showSaved && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+              <span>Los temas que suenan se guardan aquí solos.</span>
+              <button
+                type="button"
+                onClick={onPlaySaved}
+                disabled={savedTracks.length === 0}
+                className="flex items-center gap-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-40 px-4 py-2 font-bold text-white"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" /> Reproducir lista
+              </button>
+            </div>
+          )}
 
           {/* Table Container */}
           <div className="bg-zinc-950 rounded-xl border border-zinc-800 shadow-inner overflow-hidden max-h-72 overflow-y-auto tv-no-inner-scroll">
@@ -295,7 +331,15 @@ export const Library: React.FC<LibraryProps> = ({
                             >
                               <span className="hidden sm:inline">+ </span>DECK B
                             </button>
-                            {!PRESET_TRACKS.some((t) => t.id === track.id) && (
+                            {showSaved ? (
+                              <button
+                                onClick={() => onRemoveSaved(track.id)}
+                                className="p-1 text-zinc-600 hover:text-red-400 transition"
+                                title="Quitar de mi lista"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ) : !PRESET_TRACKS.some((t) => t.id === track.id) && (
                               <button
                                 onClick={() => deleteCustomTrack(track.id)}
                                 className="p-1 text-zinc-600 hover:text-red-400 transition"
@@ -312,7 +356,9 @@ export const Library: React.FC<LibraryProps> = ({
                 ) : (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-zinc-600 text-xs italic">
-                      No se encontraron canciones. Añade una personalizada abajo.
+                      {showSaved && savedTracks.length === 0
+                        ? "Tu lista está vacía. Se irá armando con los temas que suenen."
+                        : "No se encontraron canciones. Añade una personalizada abajo."}
                     </td>
                   </tr>
                 )}
