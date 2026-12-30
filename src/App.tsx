@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Disc, Monitor, Settings, Sparkles, Volume2, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, VolumeX, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio, Play, Pause } from "lucide-react";
+import { Disc, Monitor, Settings, Sparkles, Music, HelpCircle, AlertCircle, Search, Laptop, Layers, ArrowUpRight, EyeOff, Eye, Lock, User, Cpu, Send, CheckCircle, LogOut, Radio } from "lucide-react";
 import { DJTrack } from "./types";
 import { PRESET_TRACKS } from "./data/tracks";
 import { Deck } from "./components/Deck";
@@ -450,253 +450,6 @@ export function ExternalPlayerView({ playerType }: ExternalPlayerViewProps) {
 }
 
 // =========================================================================
-//         PREVIEW / CUE SCREEN (tercera pantalla aislada, con Tap Tempo)
-// =========================================================================
-function PreviewPlayerView() {
-  const [track, setTrack] = useState<DJTrack | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(80);
-  const [isApiReady, setIsApiReady] = useState(false);
-
-  // Tap Tempo state
-  const [tapTimes, setTapTimes] = useState<number[]>([]);
-  const [tappedBpm, setTappedBpm] = useState<number | null>(null);
-  const [savedFlash, setSavedFlash] = useState(false);
-
-  const playerRef = useRef<any>(null);
-  const channelRef = useRef<BroadcastChannel | null>(null);
-
-  useEffect(() => {
-    if (window.YT && window.YT.Player) {
-      setIsApiReady(true);
-      return;
-    }
-    window.onYouTubeIframeAPIReady = () => setIsApiReady(true);
-    const tag = document.createElement("script");
-    tag.src = "https://www.youtube.com/iframe_api";
-    const firstScriptTag = document.getElementsByTagName("script")[0];
-    if (firstScriptTag && firstScriptTag.parentNode) {
-      firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
-    } else {
-      document.body.appendChild(tag);
-    }
-    return () => {
-      window.onYouTubeIframeAPIReady = undefined;
-    };
-  }, []);
-
-  const initPreviewPlayer = (videoId: string) => {
-    if (playerRef.current && typeof playerRef.current.loadVideoById === "function") {
-      try {
-        playerRef.current.loadVideoById({ videoId });
-        return;
-      } catch (e) {
-        console.error("Error reloading preview video", e);
-      }
-    }
-    if (window.YT && window.YT.Player) {
-      const player = new window.YT.Player("preview-youtube-container", {
-        videoId,
-        playerVars: { controls: 0, disablekb: 1, fs: 0, rel: 0, modestbranding: 1, origin: window.location.origin },
-        events: {
-          onReady: (e: any) => e.target.setVolume(volume),
-          onStateChange: (e: any) => setIsPlaying(e.data === 1),
-        },
-      });
-      playerRef.current = player;
-    }
-  };
-
-  // Listens for tracks sent from the Library's "PREVIEW" button
-  useEffect(() => {
-    const channel = new BroadcastChannel("youtube_dj_sync_channel");
-    channelRef.current = channel;
-
-    channel.onmessage = (event) => {
-      const { type, track: incomingTrack } = event.data;
-      if (type === "LOAD_PREVIEW" && incomingTrack) {
-        setTrack(incomingTrack);
-        setIsPlaying(false);
-        setCurrentTime(0);
-        setDuration(0);
-        setTapTimes([]);
-        setTappedBpm(null);
-        setSavedFlash(false);
-        initPreviewPlayer(incomingTrack.youtubeId);
-      } else if (type === "PING") {
-        channel.postMessage({ type: "PONG", deckId: "preview" });
-      }
-    };
-
-    return () => channel.close();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // This volume is local to the preview window only — it never touches the crossfader/master mix
-  useEffect(() => {
-    if (playerRef.current && typeof playerRef.current.setVolume === "function") {
-      playerRef.current.setVolume(volume);
-    }
-  }, [volume]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const p = playerRef.current;
-      if (p && typeof p.getCurrentTime === "function") {
-        setCurrentTime(p.getCurrentTime());
-        setDuration(p.getDuration() || 0);
-      }
-    }, 200);
-    return () => clearInterval(interval);
-  }, []);
-
-  const handlePlayPause = () => {
-    const p = playerRef.current;
-    if (!p) return;
-    if (isPlaying) {
-      p.pauseVideo();
-      setIsPlaying(false);
-    } else {
-      p.playVideo();
-      setIsPlaying(true);
-    }
-  };
-
-  // Tap Tempo: BPM = 60000ms / average interval between consecutive taps (last 8, reset after 2s of silence)
-  const handleTap = () => {
-    const now = performance.now();
-    setTapTimes((prev) => {
-      const recent = prev.filter((t) => now - t < 2000);
-      const updated = [...recent, now].slice(-8);
-      if (updated.length >= 2) {
-        const intervals: number[] = [];
-        for (let i = 1; i < updated.length; i++) intervals.push(updated[i] - updated[i - 1]);
-        const avgMs = intervals.reduce((a, b) => a + b, 0) / intervals.length;
-        setTappedBpm(Math.round(60000 / avgMs));
-      }
-      return updated;
-    });
-  };
-
-  const handleResetTap = () => {
-    setTapTimes([]);
-    setTappedBpm(null);
-  };
-
-  const handleSaveBpm = () => {
-    if (!track || !tappedBpm) return;
-    channelRef.current?.postMessage({ type: "PREVIEW_BPM_DETECTED", trackId: track.id, bpm: tappedBpm });
-    setSavedFlash(true);
-    window.setTimeout(() => setSavedFlash(false), 1500);
-  };
-
-  const formatTime = (secs: number) => {
-    if (isNaN(secs)) return "00:00";
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  };
-
-  return (
-    <div className="min-h-dvh bg-black text-white flex flex-col select-none font-sans" id="preview-root">
-      <div className="flex items-center gap-2 px-4 py-2 bg-zinc-950 border-b border-zinc-900">
-        <Eye className="w-4 h-4 text-purple-400" />
-        <span className="text-xs font-mono font-bold tracking-widest text-purple-400 uppercase">PREVIEW / CUE • AISLADO DEL MIX</span>
-      </div>
-
-      <div className="relative flex-1 bg-zinc-950 flex items-center justify-center overflow-hidden" style={{ minHeight: 220 }}>
-        {!track ? (
-          <div className="flex flex-col items-center gap-2 text-center p-6">
-            <Disc className="w-10 h-10 text-purple-500/40 animate-spin" style={{ animationDuration: "6s" }} />
-            <span className="text-xs font-mono text-zinc-500 uppercase tracking-widest">Esperando pista desde la Biblioteca...</span>
-            <p className="text-[10px] text-zinc-600">Presiona "PREVIEW ↗" en cualquier pista de la consola principal.</p>
-          </div>
-        ) : (
-          <div className="w-full h-full" id="preview-youtube-container" />
-        )}
-        {!isApiReady && (
-          <div className="absolute inset-0 bg-black/95 flex items-center justify-center">
-            <Disc className="w-10 h-10 text-purple-400 animate-spin" />
-          </div>
-        )}
-      </div>
-
-      {track && (
-        <div className="p-4 space-y-4 bg-zinc-950 border-t border-zinc-900">
-          <div>
-            <div className="font-bold text-sm text-zinc-100 truncate">{track.title}</div>
-            <div className="text-xs text-zinc-500">{track.artist}</div>
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500">
-            <span>{formatTime(currentTime)}</span>
-            <span>{formatTime(duration)}</span>
-          </div>
-          <div className="h-1 w-full bg-zinc-800 rounded overflow-hidden">
-            <div className="h-full bg-purple-500" style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }} />
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handlePlayPause}
-              className="h-10 w-10 shrink-0 rounded-full bg-purple-500/10 border-2 border-purple-500 text-purple-400 flex items-center justify-center"
-            >
-              {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
-            </button>
-            <div className="flex-1 flex items-center gap-2">
-              <Volume2 className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))}
-                className="flex-1"
-              />
-              <span className="text-[10px] text-zinc-500 font-mono w-8 text-right">{volume}%</span>
-            </div>
-          </div>
-
-          <div className="bg-zinc-900 rounded-xl p-3 border border-zinc-800 space-y-2">
-            <div className="flex justify-between items-center">
-              <span className="text-[9px] font-mono text-zinc-500 uppercase tracking-widest">Tap Tempo</span>
-              <span className="text-lg font-mono font-black text-purple-400">{tappedBpm ?? "--"} BPM</span>
-            </div>
-            <button
-              onClick={handleTap}
-              className="w-full py-4 rounded-xl bg-purple-600 hover:bg-purple-500 active:scale-95 transition text-sm font-mono font-bold uppercase tracking-widest"
-            >
-              TAP
-            </button>
-            <div className="flex gap-2">
-              <button
-                onClick={handleResetTap}
-                className="flex-1 py-1.5 text-[10px] font-mono border border-zinc-800 rounded text-zinc-500 hover:text-zinc-300 uppercase"
-              >
-                Reiniciar
-              </button>
-              <button
-                onClick={handleSaveBpm}
-                disabled={!tappedBpm}
-                className={`flex-1 py-1.5 text-[10px] font-mono border rounded uppercase font-bold transition ${
-                  tappedBpm
-                    ? "border-green-600 text-green-400 hover:bg-green-950/30"
-                    : "border-zinc-800 text-zinc-700 cursor-not-allowed"
-                }`}
-              >
-                {savedFlash ? "✓ Guardado" : "Guardar BPM"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// =========================================================================
 //                   MAIN WORKSPACE APPLICATION
 // =========================================================================
 export default function App() {
@@ -705,9 +458,6 @@ export default function App() {
   const playerParam = params.get("player");
   if (playerParam === "A" || playerParam === "B" || playerParam === "dual") {
     return <ExternalPlayerView playerType={playerParam} />;
-  }
-  if (playerParam === "preview") {
-    return <PreviewPlayerView />;
   }
 
   // --- Login & DJ Stage States ---
@@ -806,9 +556,13 @@ export default function App() {
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set());
   const autoDjCrossfadeTimerRef = useRef<number | null>(null);
   const autoDjTickRef = useRef<() => void>(() => {});
+  const autoDjErrorRef = useRef<(deck: "A" | "B") => void>(() => {});
+  // Track the DJ chose as next while Auto DJ is on. `cued` = already loaded on the free deck.
+  const autoDjQueuedRef = useRef<{ track: DJTrack; cued: boolean } | null>(null);
 
   const AUTO_DJ_LEAD_SECONDS = 20; // start transition when this many seconds remain
   const AUTO_DJ_CROSSFADE_MS = 8000; // duration of the automatic crossfade
+  const AUTO_DJ_START_TIMEOUT_MS = 12000; // give up on a track that hasn't started by then
 
   // Multi-Screen Control Modes
   const [screenModeA, setScreenModeA] = useState<'local' | 'external'>('local');
@@ -826,14 +580,40 @@ export default function App() {
   // Player references
   const playersRef = useRef<{ A: any; B: any }>({ A: null, B: null });
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const ytPlayersRef = useRef<{ A: any; B: any }>({ A: null, B: null }); // kept while a deck plays local music
+  // Requests made before a YouTube player finished starting up, applied in its onReady
+  const pendingPlayRef = useRef({ A: false, B: false });
+  const pendingLoadRef = useRef<Record<"A" | "B", { videoId: string; cueOnly: boolean } | null>>({ A: null, B: null });
+  // Latest values for timers, which would otherwise see the state from when they were created
+  const liveRef = useRef({ playing: { A: false, B: false }, mode: { A: "local", B: "local" } });
+  liveRef.current = {
+    playing: { A: isPlayingA, B: isPlayingB },
+    mode: { A: screenModeA, B: screenModeB },
+  };
 
   // Emergency local MP3 playback (offline fallback when YouTube streaming is unavailable)
   const emergencyAudioRefA = useRef<HTMLAudioElement | null>(null);
   const emergencyAudioRefB = useRef<HTMLAudioElement | null>(null);
 
-  // Cleans up a deck's emergency <audio> element and frees its Blob URL
+  // Local music queue per deck. Refs (not state) because the <audio> "ended" handler and the
+  // lock-screen buttons must read it synchronously while the phone is locked.
+  const localQueueRef = useRef<Record<"A" | "B", { files: File[]; index: number }>>({
+    A: { files: [], index: -1 },
+    B: { files: [], index: -1 },
+  });
+
+  const getLocalAudio = (deck: "A" | "B") =>
+    deck === "A" ? emergencyAudioRefA.current : emergencyAudioRefB.current;
+
+  const hasLocalTrack = (deck: "A" | "B", offset: number) => {
+    const { files, index } = localQueueRef.current[deck];
+    return index + offset >= 0 && index + offset < files.length;
+  };
+
+  // Cleans up a deck's local <audio> element and queue, and frees its Blob URL
   const teardownEmergencyAudio = (deck: "A" | "B") => {
-    const audioEl = deck === "A" ? emergencyAudioRefA.current : emergencyAudioRefB.current;
+    localQueueRef.current[deck] = { files: [], index: -1 };
+    const audioEl = getLocalAudio(deck);
     if (audioEl) {
       audioEl.pause();
       if (audioEl.src) {
@@ -844,19 +624,78 @@ export default function App() {
     }
   };
 
+  // Plays queue item `index` on the deck's existing <audio> element. This must stay synchronous
+  // (no timers, no awaits) and must reuse the same element: with the phone locked, mobile
+  // browsers may refuse play() on a new element or outside the "ended"/Media Session handler.
+  const playLocalTrack = (deck: "A" | "B", index: number) => {
+    const audioEl = getLocalAudio(deck);
+    const queue = localQueueRef.current[deck];
+    const file = queue.files[index];
+    if (!audioEl || !file) return;
+
+    queue.index = index;
+    const previousUrl = audioEl.src;
+    audioEl.src = URL.createObjectURL(file);
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+
+    const localTrack: DJTrack = {
+      id: `local-${Date.now()}-${index}`,
+      title: file.name.replace(/\.[^/.]+$/, ""),
+      artist: queue.files.length > 1 ? `Música local (${index + 1}/${queue.files.length})` : "Música local",
+      bpm: 0,
+      genre: "Local",
+      duration: "--:--",
+      youtubeId: "",
+      isLocalFile: true,
+    };
+    const setTrack = deck === "A" ? setTrackA : setTrackB;
+    const setTime = deck === "A" ? setCurrentTimeA : setCurrentTimeB;
+    const setDuration = deck === "A" ? setDurationA : setDurationB;
+    setTrack(localTrack);
+    setTime(0);
+    setDuration(0);
+
+    audioEl.play().catch((err) => {
+      // AbortError only means another track replaced this one before it started
+      if (err?.name !== "AbortError") {
+        console.warn(`Local playback did not start on Deck ${deck}:`, err);
+        if (audioEl.paused) (deck === "A" ? setIsPlayingA : setIsPlayingB)(false);
+      }
+    });
+  };
+
+  // Next/previous within the local queue. Like other players, "previous" restarts the song
+  // unless it has only just begun.
+  const skipLocalTrack = (deck: "A" | "B", direction: 1 | -1) => {
+    const audioEl = getLocalAudio(deck);
+    if (!audioEl) return;
+    if (direction === -1 && (audioEl.currentTime > 3 || !hasLocalTrack(deck, -1))) {
+      audioEl.currentTime = 0;
+      return;
+    }
+    if (hasLocalTrack(deck, direction)) {
+      playLocalTrack(deck, localQueueRef.current[deck].index + direction);
+    }
+  };
+
   // Wraps a plain <audio> element behind the same method surface the app already
   // uses for YT.Player instances, so every existing control (play/pause, seek,
   // volume, pitch, hot cues, loops, crossfader) keeps working unchanged.
   const createLocalAudioAdapter = (audioEl: HTMLAudioElement, deckId: "A" | "B") => {
-    audioEl.onplay = () => {
-      if (deckId === "A") setIsPlayingA(true); else setIsPlayingB(true);
+    const setPlaying = deckId === "A" ? setIsPlayingA : setIsPlayingB;
+    const advanceOrStop = () => {
+      if (hasLocalTrack(deckId, 1)) {
+        playLocalTrack(deckId, localQueueRef.current[deckId].index + 1);
+      } else {
+        setPlaying(false);
+      }
     };
-    audioEl.onpause = () => {
-      if (deckId === "A") setIsPlayingA(false); else setIsPlayingB(false);
-    };
-    audioEl.onended = () => {
-      if (deckId === "A") setIsPlayingA(false); else setIsPlayingB(false);
-    };
+    audioEl.onplay = () => setPlaying(true);
+    // Reaching the end also fires "pause"; let onended decide so the lock-screen
+    // player doesn't flicker to paused between songs.
+    audioEl.onpause = () => { if (!audioEl.ended) setPlaying(false); };
+    audioEl.onended = advanceOrStop;
+    audioEl.onerror = () => { if (audioEl.getAttribute("src")) advanceOrStop(); }; // skip unreadable files
 
     return {
       __isLocalAudio: true,
@@ -865,63 +704,39 @@ export default function App() {
       stopVideo: () => { audioEl.pause(); try { audioEl.currentTime = 0; } catch {} },
       seekTo: (seconds: number) => { try { audioEl.currentTime = seconds; } catch {} },
       setVolume: (vol: number) => { audioEl.volume = Math.max(0, Math.min(100, vol)) / 100; },
-      setPlaybackRate: (rate: number) => { audioEl.playbackRate = rate; },
+      setPlaybackRate: (rate: number) => {
+        audioEl.defaultPlaybackRate = rate; // survives the src change to the next song
+        audioEl.playbackRate = rate;
+      },
       getCurrentTime: () => audioEl.currentTime || 0,
       getDuration: () => (isFinite(audioEl.duration) ? audioEl.duration : 0) || 0,
-      loadVideoById: () => { /* no-op: local files are swapped via handleEmergencyFileSelected */ },
+      loadVideoById: () => { /* no-op: local files are swapped via playLocalTrack */ },
     };
   };
 
-  // Panic action: loads a local MP3 straight into Deck A or B, replacing whatever was playing there
-  const handleEmergencyFileSelected = (deck: "A" | "B", file: File) => {
-    const audioEl = deck === "A" ? emergencyAudioRefA.current : emergencyAudioRefB.current;
-    if (!audioEl) return;
+  // Loads one or more local audio files into a deck as a queue, replacing whatever was there
+  const handleEmergencyFilesSelected = (deck: "A" | "B", files: File[]) => {
+    const audioEl = getLocalAudio(deck);
+    if (!audioEl || files.length === 0) return;
 
     // Local Blob URLs don't survive in a popped-out window — force the deck back to local screen mode
     if (deck === "A") setScreenModeA("local"); else setScreenModeB("local");
+    if (deck === "A") setVideoErrorA(false); else setVideoErrorB(false);
 
-    // Tear down whatever was previously loaded on this deck (YT player or a prior emergency file)
+    // Tear down whatever was previously loaded on this deck (YT player or prior local files)
     const existingPlayer = playersRef.current[deck];
     if (existingPlayer && typeof existingPlayer.stopVideo === "function") {
       try { existingPlayer.stopVideo(); } catch {}
     }
     teardownEmergencyAudio(deck);
 
-    const objectUrl = URL.createObjectURL(file);
-    audioEl.src = objectUrl;
-    audioEl.load();
-
     const adapter = createLocalAudioAdapter(audioEl, deck);
+    adapter.setVolume(calculateEffectiveVolume(deck, crossfader, deck === "A" ? volA : volB, masterVolume));
+    adapter.setPlaybackRate(calculatePlaybackRate(deck === "A" ? pitchA : pitchB));
     playersRef.current[deck] = adapter;
 
-    const emergencyTrack: DJTrack = {
-      id: `emergency-${Date.now()}`,
-      title: file.name.replace(/\.[^/.]+$/, ""),
-      artist: "ARCHIVO LOCAL (SIN INTERNET)",
-      bpm: 0,
-      genre: "Local",
-      duration: "--:--",
-      youtubeId: "",
-      isLocalFile: true,
-    };
-
-    if (deck === "A") {
-      setTrackA(emergencyTrack);
-      setIsPlayingA(false);
-      setCurrentTimeA(0);
-      setDurationA(0);
-    } else {
-      setTrackB(emergencyTrack);
-      setIsPlayingB(false);
-      setCurrentTimeB(0);
-      setDurationB(0);
-    }
-
-    audioEl.oncanplay = () => {
-      const vol = calculateEffectiveVolume(deck, crossfader, deck === "A" ? volA : volB, masterVolume);
-      audioEl.volume = Math.max(0, Math.min(100, vol)) / 100;
-      audioEl.play().catch(() => {});
-    };
+    localQueueRef.current[deck] = { files, index: -1 };
+    playLocalTrack(deck, 0);
   };
 
   // Load YouTube IFrame API script dynamically for integrated players
@@ -939,6 +754,8 @@ export default function App() {
 
     const tag = document.createElement("script");
     tag.src = "https://www.youtube.com/iframe_api";
+    // Offline: still show the console so local music can be used
+    tag.onerror = () => setIsYTApiLoading(false);
     const firstScriptTag = document.getElementsByTagName("script")[0];
     if (firstScriptTag && firstScriptTag.parentNode) {
       firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
@@ -1033,7 +850,7 @@ export default function App() {
       if (playersRef.current.A && typeof playersRef.current.A.pauseVideo === "function") {
         playersRef.current.A.pauseVideo();
       }
-    } else if (screenModeA === "local" && trackA) {
+    } else if (screenModeA === "local" && trackA && !trackA.isLocalFile) {
       initYTPlayer("A", trackA.youtubeId);
       setTimeout(() => {
         if (playersRef.current.A && typeof playersRef.current.A.seekTo === "function") {
@@ -1055,7 +872,7 @@ export default function App() {
       if (playersRef.current.B && typeof playersRef.current.B.pauseVideo === "function") {
         playersRef.current.B.pauseVideo();
       }
-    } else if (screenModeB === "local" && trackB) {
+    } else if (screenModeB === "local" && trackB && !trackB.isLocalFile) {
       initYTPlayer("B", trackB.youtubeId);
       setTimeout(() => {
         if (playersRef.current.B && typeof playersRef.current.B.seekTo === "function") {
@@ -1090,13 +907,14 @@ export default function App() {
     updateVolumes();
   }, [crossfader, volA, volB, masterVolume, trackA, trackB, screenModeA, screenModeB]);
 
-  // Media Session integration: keeps a lock-screen "now playing" notification (title/artist/
-  // artwork + play/pause controls) in sync with whichever deck is loudest in the mix. Android
-  // treats an active media session as a reason to keep audio alive when the app is backgrounded
-  // (e.g. while the user switches away to search for the next track), so this also makes
-  // background playback more reliable, not just cosmetic.
+  // Media Session: lock-screen "now playing" card and buttons, following whichever deck is
+  // loudest in the mix. Local files keep playing with the phone locked. YouTube decks do not:
+  // YouTube stops embedded players that aren't on screen, and its API policies forbid
+  // background playback, so for those we keep the screen awake instead (see below).
+  const lastActiveDeckRef = useRef<"A" | "B" | null>(null);
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
 
     const volEffA = calculateEffectiveVolume("A", crossfader, volA, masterVolume);
     const volEffB = calculateEffectiveVolume("B", crossfader, volB, masterVolume);
@@ -1105,8 +923,12 @@ export default function App() {
     if (isPlayingA && isPlayingB) activeDeck = volEffA >= volEffB ? "A" : "B";
     else if (isPlayingA) activeDeck = "A";
     else if (isPlayingB) activeDeck = "B";
+    if (activeDeck) lastActiveDeckRef.current = activeDeck;
 
-    const displayDeck = activeDeck ?? (trackA ? "A" : trackB ? "B" : null);
+    // While paused, stay on the deck that was playing so "play" resumes the right one
+    const lastDeck = lastActiveDeckRef.current;
+    const lastDeckLoaded = lastDeck === "A" ? trackA : lastDeck === "B" ? trackB : null;
+    const displayDeck = activeDeck ?? (lastDeckLoaded ? lastDeck : trackA ? "A" : trackB ? "B" : null);
     const displayTrack = displayDeck === "A" ? trackA : displayDeck === "B" ? trackB : null;
 
     if (displayTrack) {
@@ -1117,28 +939,119 @@ export default function App() {
             { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
           ];
 
-      navigator.mediaSession.metadata = new MediaMetadata({
+      session.metadata = new MediaMetadata({
         title: displayTrack.title,
         artist: displayTrack.artist,
         album: "YouTube DJ Console",
         artwork,
       });
+    } else {
+      session.metadata = null;
     }
 
-    navigator.mediaSession.playbackState = activeDeck ? "playing" : "paused";
+    session.playbackState = activeDeck ? "playing" : displayTrack ? "paused" : "none";
 
-    navigator.mediaSession.setActionHandler("play", () => {
-      if (displayDeck) handlePlayPause(displayDeck);
+    // Some browsers throw on actions they don't support
+    const setAction = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try { session.setActionHandler(action, handler); } catch {}
+    };
+
+    setAction("play", () => {
+      if (displayDeck && !activeDeck) handlePlayPause(displayDeck);
     });
-    navigator.mediaSession.setActionHandler("pause", () => {
-      if (displayDeck) handlePlayPause(displayDeck);
+    setAction("pause", () => {
+      if (isPlayingA) handlePlayPause("A");
+      if (isPlayingB) handlePlayPause("B");
     });
+
+    const audioEl = displayDeck && displayTrack?.isLocalFile ? getLocalAudio(displayDeck) : null;
+    const updatePosition = () => {
+      try {
+        if (audioEl && isFinite(audioEl.duration) && audioEl.duration > 0) {
+          session.setPositionState({
+            duration: audioEl.duration,
+            playbackRate: audioEl.playbackRate,
+            position: Math.min(audioEl.currentTime, audioEl.duration),
+          });
+        } else {
+          session.setPositionState();
+        }
+      } catch {}
+    };
+    const positionEvents = ["loadedmetadata", "play", "pause", "seeked", "ratechange"];
+
+    if (audioEl && displayDeck) {
+      setAction("previoustrack", () => skipLocalTrack(displayDeck, -1));
+      setAction("nexttrack", hasLocalTrack(displayDeck, 1) ? () => skipLocalTrack(displayDeck, 1) : null);
+      setAction("seekto", (details) => {
+        if (details.seekTime !== undefined) audioEl.currentTime = details.seekTime;
+      });
+      positionEvents.forEach((name) => audioEl.addEventListener(name, updatePosition));
+    }
+    updatePosition();
 
     return () => {
-      navigator.mediaSession.setActionHandler("play", null);
-      navigator.mediaSession.setActionHandler("pause", null);
+      (["play", "pause", "previoustrack", "nexttrack", "seekto"] as const).forEach((a) => setAction(a, null));
+      if (audioEl) positionEvents.forEach((name) => audioEl.removeEventListener(name, updatePosition));
     };
-  }, [trackA, trackB, isPlayingA, isPlayingB, crossfader, volA, volB, masterVolume]);
+  }, [trackA, trackB, isPlayingA, isPlayingB, crossfader, volA, volB, masterVolume, screenModeA, screenModeB]);
+
+  // Keep the screen awake while a YouTube deck plays on this page, so the phone doesn't
+  // auto-lock mid-song and cut the video. Local music doesn't need it.
+  const isYouTubePlaying =
+    (isPlayingA && !!trackA && !trackA.isLocalFile && screenModeA === "local") ||
+    (isPlayingB && !!trackB && !trackB.isLocalFile && screenModeB === "local");
+
+  useEffect(() => {
+    if (!isYouTubePlaying || !("wakeLock" in navigator)) return;
+    let cancelled = false;
+    let sentinel: WakeLockSentinel | null = null;
+
+    const acquire = async () => {
+      if (document.visibilityState !== "visible" || (sentinel && !sentinel.released)) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        if (cancelled) lock.release().catch(() => {});
+        else sentinel = lock;
+      } catch (err) {
+        console.warn("Screen wake lock unavailable:", err); // e.g. battery saver
+      }
+    };
+
+    acquire();
+    // The browser drops the lock whenever the page is hidden; take it again on return
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", acquire);
+      sentinel?.release().catch(() => {});
+    };
+  }, [isYouTubePlaying]);
+
+  // If locking the phone cut a YouTube deck, explain why when the user comes back
+  const [showLockNotice, setShowLockNotice] = useState(false);
+  const isYouTubePlayingRef = useRef(false);
+  isYouTubePlayingRef.current = isYouTubePlaying;
+  useEffect(() => {
+    let wasPlaying = false;
+    let timer: number | undefined;
+    const onVisibilityChange = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "hidden") {
+        wasPlaying = isYouTubePlayingRef.current;
+      } else if (wasPlaying) {
+        // Give the player a moment to report its real state
+        timer = window.setTimeout(() => {
+          if (!isYouTubePlayingRef.current) setShowLockNotice(true);
+        }, 700);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   // Volume curve math
   const calculateEffectiveVolume = (
@@ -1159,9 +1072,47 @@ export default function App() {
     return Math.max(0, Math.min(100, result));
   };
 
-  // Construct or Load video into Player A or B
+  // Tracks chosen by the DJ (library, preview, history, copilot). With Auto DJ on, a track for
+  // the free deck becomes the next one in the mix instead of being overwritten by Auto DJ.
   const handleLoadTrack = (track: DJTrack, deck: "A" | "B") => {
+    const leadDeck = autoDjActiveDeckRef.current;
+    if (!leadDeck) {
+      loadTrackToDeck(track, deck);
+      return;
+    }
+
+    autoDjPlayedIdsRef.current.add(track.id);
+    if (autoDjTransitioningRef.current) {
+      // Both decks are in the mix right now; load it as soon as one is free
+      autoDjQueuedRef.current = { track, cued: false };
+      setAutoDjStatus(`Auto DJ: "${track.title}" sonará después de la mezcla actual.`);
+    } else if (deck === leadDeck) {
+      loadTrackToDeck(track, deck);
+      window.setTimeout(() => startDeck(deck), 300);
+      setAutoDjStatus(`Auto DJ: Deck ${deck} en vivo con "${track.title}".`);
+    } else {
+      autoDjQueuedRef.current = { track, cued: true };
+      loadTrackToDeck(track, deck, true);
+      setAutoDjStatus(`Auto DJ: siguiente tema "${track.title}" listo en Deck ${deck}.`);
+    }
+  };
+
+  // Starts a deck (never toggles), waiting for its player if it is still loading
+  const startDeck = (deck: "A" | "B") => {
+    if (liveRef.current.mode[deck] === "external") {
+      broadcastMessage({ type: "PLAY", deckId: deck });
+      (deck === "A" ? setIsPlayingA : setIsPlayingB)(true);
+      return;
+    }
+    const player = playersRef.current[deck];
+    if (typeof player?.playVideo === "function") player.playVideo();
+    else pendingPlayRef.current[deck] = true;
+  };
+
+  // Construct or Load video into Player A or B. `cueOnly` leaves it ready without playing.
+  const loadTrackToDeck = (track: DJTrack, deck: "A" | "B", cueOnly = false) => {
     recordHistoryEntry(track, deck);
+    pendingPlayRef.current[deck] = false;
     if (deck === "A") {
       setTrackA(track);
       setIsPlayingA(false);
@@ -1173,7 +1124,7 @@ export default function App() {
           alert("YouTube API no está lista todavía. Por favor, espera un segundo.");
           return;
         }
-        setTimeout(() => initYTPlayer("A", track.youtubeId), 150);
+        setTimeout(() => initYTPlayer("A", track.youtubeId, cueOnly), 150);
       } else {
         setTimeout(() => {
           broadcastMessage({ type: "LOAD", deckId: "A", track });
@@ -1190,7 +1141,7 @@ export default function App() {
           alert("YouTube API no está lista todavía. Por favor, espera un segundo.");
           return;
         }
-        setTimeout(() => initYTPlayer("B", track.youtubeId), 150);
+        setTimeout(() => initYTPlayer("B", track.youtubeId, cueOnly), 150);
       } else {
         setTimeout(() => {
           broadcastMessage({ type: "LOAD", deckId: "B", track });
@@ -1199,25 +1150,25 @@ export default function App() {
     }
   };
 
-  const initYTPlayer = (deckId: "A" | "B", videoId: string) => {
+  const initYTPlayer = (deckId: "A" | "B", videoId: string, cueOnly = false) => {
     const containerId = `youtube-player-container-${deckId}`;
 
-    if (playersRef.current[deckId] && !playersRef.current[deckId].__isLocalAudio) {
-      try {
-        playersRef.current[deckId].loadVideoById({
-          videoId: videoId,
-          startSeconds: 0
-        });
-        return;
-      } catch (e) {
-        console.error("Error reloading video", e);
-      }
+    if (playersRef.current[deckId]?.__isLocalAudio) {
+      // Coming back from local music: free it and reuse the deck's existing YouTube player
+      teardownEmergencyAudio(deckId);
+      playersRef.current[deckId] = ytPlayersRef.current[deckId];
     }
 
-    if (playersRef.current[deckId]?.__isLocalAudio) {
-      // Coming back from an emergency local MP3 — free it before attaching a real YT player
-      teardownEmergencyAudio(deckId);
-      playersRef.current[deckId] = null;
+    const existing = playersRef.current[deckId];
+    if (existing) {
+      if (typeof existing.loadVideoById !== "function") {
+        pendingLoadRef.current[deckId] = { videoId, cueOnly }; // still starting up; onReady picks it up
+      } else if (cueOnly) {
+        existing.cueVideoById({ videoId, startSeconds: 0 });
+      } else {
+        existing.loadVideoById({ videoId, startSeconds: 0 });
+      }
+      return;
     }
 
     if (window.YT && window.YT.Player) {
@@ -1243,8 +1194,17 @@ export default function App() {
             
             const currentPitch = deckId === "A" ? pitchA : pitchB;
             event.target.setPlaybackRate(calculatePlaybackRate(currentPitch));
+
+            const pendingLoad = pendingLoadRef.current[deckId];
+            pendingLoadRef.current[deckId] = null;
+            if (pendingLoad) event.target.cueVideoById({ videoId: pendingLoad.videoId, startSeconds: 0 });
+            if (pendingPlayRef.current[deckId]) {
+              pendingPlayRef.current[deckId] = false;
+              event.target.playVideo();
+            }
           },
           onStateChange: (event: any) => {
+            if (playersRef.current[deckId]?.__isLocalAudio) return; // deck now belongs to local music
             // State: 1 = PLAYING, 2 = PAUSED, 0 = ENDED
             if (event.data === 1) {
               if (deckId === "A") setIsPlayingA(true);
@@ -1266,22 +1226,13 @@ export default function App() {
             if (deckId === "A") { setVideoErrorA(true); setIsPlayingA(false); }
             else { setVideoErrorB(true); setIsPlayingB(false); }
 
-            // If Auto DJ was mid-transition bringing THIS deck in, don't crossfade into a dead
-            // video — cancel this attempt and immediately retry with a different track instead.
-            const leadDeck = autoDjActiveDeckRef.current;
-            if (autoDjTransitioningRef.current && leadDeck && leadDeck !== deckId) {
-              autoDjTransitioningRef.current = false;
-              const leadTrack = leadDeck === "A" ? trackA : trackB;
-              if (leadTrack) {
-                setAutoDjStatus(`Auto DJ: el video no se pudo reproducir, probando con otra pista...`);
-                window.setTimeout(() => beginAutoDjTransition(leadDeck, leadTrack), 500);
-              }
-            }
+            autoDjErrorRef.current(deckId);
           }
         }
       });
 
       playersRef.current[deckId] = newPlayer;
+      ytPlayersRef.current[deckId] = newPlayer;
     }
   };
 
@@ -1368,6 +1319,8 @@ export default function App() {
 
   // Eject/Reset track helper
   const handleResetTrack = (deck: "A" | "B") => {
+    pendingPlayRef.current[deck] = false;
+    pendingLoadRef.current[deck] = null;
     const activeTrack = deck === "A" ? trackA : trackB;
     if (activeTrack?.isLocalFile) {
       teardownEmergencyAudio(deck);
@@ -1689,7 +1642,15 @@ export default function App() {
         handleResetTrack(fromDeck);
         autoDjActiveDeckRef.current = toDeck;
         autoDjTransitioningRef.current = false;
-        setAutoDjStatus(`Auto DJ: Deck ${toDeck} en vivo. Esperando el próximo cambio automático...`);
+        const queued = autoDjQueuedRef.current;
+        if (queued) {
+          // Chosen by the DJ during the mix: the outgoing deck is free now
+          queued.cued = true;
+          loadTrackToDeck(queued.track, fromDeck, true);
+          setAutoDjStatus(`Auto DJ: Deck ${toDeck} en vivo. Siguiente tema: "${queued.track.title}".`);
+        } else {
+          setAutoDjStatus(`Auto DJ: Deck ${toDeck} en vivo. Esperando el próximo cambio automático...`);
+        }
       }
     }, stepMs);
   };
@@ -1699,7 +1660,10 @@ export default function App() {
     autoDjTransitioningRef.current = true;
     const nextDeck: "A" | "B" = leadDeck === "A" ? "B" : "A";
 
-    const nextTrack = pickNextAutoDjTrack(leadTrack, autoDjPlayedIdsRef.current);
+    // The DJ's own choice wins over the automatic one
+    const queued = autoDjQueuedRef.current;
+    autoDjQueuedRef.current = null;
+    const nextTrack = queued?.track ?? pickNextAutoDjTrack(leadTrack, autoDjPlayedIdsRef.current);
     if (!nextTrack) {
       // Library exhausted — allow repeats on the next round instead of stalling forever
       autoDjPlayedIdsRef.current.clear();
@@ -1710,23 +1674,62 @@ export default function App() {
 
     autoDjPlayedIdsRef.current.add(nextTrack.id);
     setAutoDjStatus(`Auto DJ: cargando "${nextTrack.title}" en Deck ${nextDeck}...`);
-    handleLoadTrack(nextTrack, nextDeck);
+    if (!queued?.cued) loadTrackToDeck(nextTrack, nextDeck);
 
     const leadPitch = leadDeck === "A" ? pitchA : pitchB;
     const leadActualBpm = leadTrack.bpm * (1 + leadPitch / 100);
 
-    window.setTimeout(() => {
-      // Skip tempo-matching if the leading deck's BPM is unknown (e.g. an emergency local file)
-      if (leadTrack.bpm > 0) {
-        const neededPitch = Math.max(-10, Math.min(10, (leadActualBpm / nextTrack.bpm - 1) * 100));
-        if (nextDeck === "A") setPitchA(neededPitch);
-        else setPitchB(neededPitch);
+    // Only crossfade once the incoming deck is really playing. A track that never starts
+    // is dropped, and the next tick tries another one.
+    const stepMs = 200;
+    let waited = 0;
+    let started = false;
+    autoDjCrossfadeTimerRef.current = window.setInterval(() => {
+      waited += stepMs;
+      if (!started && waited >= 1200) {
+        started = true;
+        // Skip tempo-matching if either BPM is unknown (e.g. local files)
+        if (leadTrack.bpm > 0 && nextTrack.bpm > 0) {
+          const neededPitch = Math.max(-10, Math.min(10, (leadActualBpm / nextTrack.bpm - 1) * 100));
+          if (nextDeck === "A") setPitchA(neededPitch);
+          else setPitchB(neededPitch);
+        }
+        startDeck(nextDeck);
+      } else if (started && liveRef.current.playing[nextDeck]) {
+        setAutoDjStatus(`Auto DJ: mezclando Deck ${leadDeck} → Deck ${nextDeck} ("${nextTrack.title}")`);
+        runAutoDjCrossfade(leadDeck, nextDeck);
+      } else if (waited >= AUTO_DJ_START_TIMEOUT_MS) {
+        cancelAutoDjTransition(leadDeck);
       }
+    }, stepMs);
+  };
 
-      handlePlayPause(nextDeck);
-      setAutoDjStatus(`Auto DJ: mezclando Deck ${leadDeck} → Deck ${nextDeck} ("${nextTrack.title}")`);
-      runAutoDjCrossfade(leadDeck, nextDeck);
-    }, 1200);
+  const stopAutoDjTimer = () => {
+    if (autoDjCrossfadeTimerRef.current !== null) {
+      window.clearInterval(autoDjCrossfadeTimerRef.current);
+      autoDjCrossfadeTimerRef.current = null;
+    }
+  };
+
+  // Drops the incoming track and gives the mix back to the leading deck
+  const cancelAutoDjTransition = (leadDeck: "A" | "B") => {
+    stopAutoDjTimer();
+    handleResetTrack(leadDeck === "A" ? "B" : "A");
+    setCrossfader(leadDeck === "A" ? -100 : 100);
+    autoDjTransitioningRef.current = false;
+    setAutoDjStatus("Auto DJ: el video no se pudo reproducir, probando con otra pista...");
+  };
+
+  // A failed leading deck is handled by the tick below; this covers the other deck
+  const handleAutoDjError = (deck: "A" | "B") => {
+    const leadDeck = autoDjActiveDeckRef.current;
+    if (!leadDeck || deck === leadDeck) return;
+    if (autoDjTransitioningRef.current) {
+      cancelAutoDjTransition(leadDeck);
+    } else {
+      autoDjQueuedRef.current = null;
+      setAutoDjStatus("Auto DJ: el tema elegido no se puede reproducir aquí. Elige otro o se elegirá solo.");
+    }
   };
 
   // Checked every second while Auto DJ is on; always reflects the latest render's state
@@ -1738,11 +1741,22 @@ export default function App() {
     const leadTrack = leadDeck === "A" ? trackA : trackB;
     if (!leadTrack) return;
 
+    // The live video failed: move on instead of waiting for an end that never comes
+    if (leadDeck === "A" ? videoErrorA : videoErrorB) {
+      beginAutoDjTransition(leadDeck, leadTrack);
+      return;
+    }
+
     const { time, duration } = getDeckProgress(leadDeck);
     if (duration <= 0) return;
 
     const remaining = duration - time;
-    if (remaining > 0 && remaining <= AUTO_DJ_LEAD_SECONDS) {
+    // Let a local queue play out, and never hand over to YouTube while the phone is locked:
+    // the video wouldn't start and the music would simply stop.
+    if (leadTrack.isLocalFile && (hasLocalTrack(leadDeck, 1) || document.hidden)) return;
+
+    // No lower bound: if the song already ended (e.g. the phone slept), still move on
+    if (remaining <= AUTO_DJ_LEAD_SECONDS) {
       beginAutoDjTransition(leadDeck, leadTrack);
     }
   };
@@ -1750,6 +1764,7 @@ export default function App() {
   // Keep the ref pointing at the freshest tick closure (avoids stale state in the interval below)
   useEffect(() => {
     autoDjTickRef.current = runAutoDjTick;
+    autoDjErrorRef.current = handleAutoDjError;
   });
 
   useEffect(() => {
@@ -1761,10 +1776,8 @@ export default function App() {
   // Turns Auto DJ on/off, picking a leading deck (and bootstrapping one if both are empty)
   const handleToggleAutoDj = () => {
     if (isAutoDjOn) {
-      if (autoDjCrossfadeTimerRef.current !== null) {
-        window.clearInterval(autoDjCrossfadeTimerRef.current);
-        autoDjCrossfadeTimerRef.current = null;
-      }
+      stopAutoDjTimer();
+      autoDjQueuedRef.current = null;
       autoDjTransitioningRef.current = false;
       autoDjActiveDeckRef.current = null;
       setIsAutoDjOn(false);
@@ -1781,15 +1794,14 @@ export default function App() {
     if (!leadDeck) {
       const starter = PRESET_TRACKS[Math.floor(Math.random() * PRESET_TRACKS.length)];
       autoDjPlayedIdsRef.current = new Set([starter.id]);
-      handleLoadTrack(starter, "A");
+      loadTrackToDeck(starter, "A");
       setCrossfader(-100);
-      window.setTimeout(() => handlePlayPause("A"), 500);
+      window.setTimeout(() => startDeck("A"), 500);
       leadDeck = "A";
     } else {
       autoDjPlayedIdsRef.current = new Set([trackA?.id, trackB?.id].filter((id): id is string => !!id));
       setCrossfader(leadDeck === "A" ? -100 : 100);
-      if (leadDeck === "A" && !isPlayingA) handlePlayPause("A");
-      if (leadDeck === "B" && !isPlayingB) handlePlayPause("B");
+      startDeck(leadDeck);
     }
 
     autoDjActiveDeckRef.current = leadDeck;
@@ -2036,6 +2048,24 @@ export default function App() {
               </div>
             )}
 
+            {/* Shown after returning from a locked screen that cut YouTube playback */}
+            {showLockNotice && (
+              <div
+                className="flex items-start gap-3 bg-amber-950/30 border border-amber-700/40 rounded-xl px-4 py-2.5 text-xs text-amber-300"
+                role="status"
+                id="lock-notice-bar"
+              >
+                <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="flex-1">
+                  YouTube detiene sus videos al bloquear el celular o salir de la app. Para escuchar con la pantalla
+                  bloqueada, carga tus canciones con el botón MÚSICA LOCAL de cualquier deck.
+                </span>
+                <button type="button" onClick={() => setShowLockNotice(false)} className="font-bold hover:text-white">
+                  Entendido
+                </button>
+              </div>
+            )}
+
             {/* Pop-out connection notices */}
             {(popoutNoticeA || popoutNoticeB) && (
               <div
@@ -2066,7 +2096,10 @@ export default function App() {
                   onLoadTrack={() => {
                     handleLoadTrack(PRESET_TRACKS[0], "A");
                   }}
-                  onResetTrack={() => handleResetTrack("A")}
+                  onResetTrack={() => {
+                    if (autoDjActiveDeckRef.current !== "A" && !autoDjTransitioningRef.current) autoDjQueuedRef.current = null;
+                    handleResetTrack("A");
+                  }}
                   pitch={pitchA}
                   setPitch={setPitchA}
                   effectiveVolume={calculateEffectiveVolume("A", crossfader, volA, masterVolume)}
@@ -2080,7 +2113,9 @@ export default function App() {
                   onSeek={(time) => handleSeek("A", time)}
                   onLoopChange={(active, start, end, beats) => handleLoopChange("A", active, start, end, beats)}
                   emergencyAudioRef={emergencyAudioRefA}
-                  onLoadEmergencyFile={(file) => handleEmergencyFileSelected("A", file)}
+                  onLoadEmergencyFiles={(files) => handleEmergencyFilesSelected("A", files)}
+                  onSkipLocal={(direction) => skipLocalTrack("A", direction)}
+                  hasNextLocal={hasLocalTrack("A", 1)}
                 />
               </div>
 
@@ -2143,7 +2178,10 @@ export default function App() {
                   onLoadTrack={() => {
                     handleLoadTrack(PRESET_TRACKS[1], "B");
                   }}
-                  onResetTrack={() => handleResetTrack("B")}
+                  onResetTrack={() => {
+                    if (autoDjActiveDeckRef.current !== "B" && !autoDjTransitioningRef.current) autoDjQueuedRef.current = null;
+                    handleResetTrack("B");
+                  }}
                   pitch={pitchB}
                   setPitch={setPitchB}
                   effectiveVolume={calculateEffectiveVolume("B", crossfader, volB, masterVolume)}
@@ -2157,7 +2195,9 @@ export default function App() {
                   onSeek={(time) => handleSeek("B", time)}
                   onLoopChange={(active, start, end, beats) => handleLoopChange("B", active, start, end, beats)}
                   emergencyAudioRef={emergencyAudioRefB}
-                  onLoadEmergencyFile={(file) => handleEmergencyFileSelected("B", file)}
+                  onLoadEmergencyFiles={(files) => handleEmergencyFilesSelected("B", files)}
+                  onSkipLocal={(direction) => skipLocalTrack("B", direction)}
+                  hasNextLocal={hasLocalTrack("B", 1)}
                 />
               </div>
             </div>
@@ -2303,6 +2343,7 @@ export default function App() {
             <div id="media-library-crate">
               <Library
                 onLoadToDeck={handleLoadTrack}
+                liveDeck={isAutoDjOn ? autoDjActiveDeckRef.current : null}
                 currentTrackA={trackA}
                 currentTrackB={trackB}
               />

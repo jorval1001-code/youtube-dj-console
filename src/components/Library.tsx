@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { Search, Disc, Plus, Radio, Film, CheckCircle, Flame, FileInput, Trash2, Eye } from "lucide-react";
 import { DJTrack } from "../types";
 import { PRESET_TRACKS } from "../data/tracks";
+import { PreviewPanel } from "./PreviewPanel";
 
 interface LibraryProps {
   onLoadToDeck: (track: DJTrack, deck: "A" | "B") => void;
+  liveDeck: "A" | "B" | null;
   currentTrackA: DJTrack | null;
   currentTrackB: DJTrack | null;
 }
@@ -25,6 +27,7 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 
 export const Library: React.FC<LibraryProps> = ({
   onLoadToDeck,
+  liveDeck,
   currentTrackA,
   currentTrackB
 }) => {
@@ -37,7 +40,7 @@ export const Library: React.FC<LibraryProps> = ({
   const [customGenre, setCustomGenre] = useState("Electronic");
   const [customTracks, setCustomTracks] = useState<DJTrack[]>(() => loadFromStorage(LS_CUSTOM_TRACKS_KEY, []));
 
-  // BPM values tapped/confirmed from the Preview/Cue popout, keyed by track id
+  // BPM values tapped/confirmed in the preview panel, keyed by track id
   const [bpmOverrides, setBpmOverrides] = useState<Record<string, number>>(() =>
     loadFromStorage(LS_BPM_OVERRIDES_KEY, {})
   );
@@ -45,7 +48,7 @@ export const Library: React.FC<LibraryProps> = ({
   const [genreOverrides, setGenreOverrides] = useState<Record<string, string>>(() =>
     loadFromStorage(LS_GENRE_OVERRIDES_KEY, {})
   );
-  const previewChannelRef = useRef<BroadcastChannel | null>(null);
+  const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
 
   // Persist custom links + BPM/genre overrides locally so the DJ doesn't have to re-add them next time
   useEffect(() => {
@@ -64,33 +67,6 @@ export const Library: React.FC<LibraryProps> = ({
     setGenreOverrides((prev) => ({ ...prev, [id]: newGenre }));
   };
 
-  // Opens (or reuses) the isolated Preview/Cue popout and sends it this track
-  const handleOpenPreview = (track: DJTrack) => {
-    window.open(
-      `${window.location.origin}${window.location.pathname}?player=preview`,
-      "dj_player_preview",
-      "width=420,height=680"
-    );
-    window.setTimeout(() => {
-      previewChannelRef.current?.postMessage({ type: "LOAD_PREVIEW", track });
-    }, 700);
-  };
-
-  // Listens for the BPM the DJ tapped out in the Preview/Cue popout
-  useEffect(() => {
-    const channel = new BroadcastChannel("youtube_dj_sync_channel");
-    previewChannelRef.current = channel;
-
-    channel.onmessage = (event) => {
-      const { type, trackId, bpm } = event.data;
-      if (type === "PREVIEW_BPM_DETECTED" && trackId && bpm) {
-        setBpmOverrides((prev) => ({ ...prev, [trackId]: bpm }));
-      }
-    };
-
-    return () => channel.close();
-  }, []);
-
   // Genres list for filter pills
   const genres = ["All", "House", "Synthwave", "Techno", "Reggaeton", "Lofi Hip Hop"];
 
@@ -100,6 +76,8 @@ export const Library: React.FC<LibraryProps> = ({
     ...(bpmOverrides[t.id] ? { bpm: bpmOverrides[t.id] } : {}),
     ...(genreOverrides[t.id] !== undefined ? { genre: genreOverrides[t.id] } : {}),
   }));
+
+  const previewTrack = allTracks.find((t) => t.id === previewTrackId);
 
   // Filter tracklist based on search query and genre pill selection
   const filteredTracks = allTracks.filter((track) => {
@@ -185,6 +163,16 @@ export const Library: React.FC<LibraryProps> = ({
           ))}
         </div>
       </div>
+
+      {previewTrack && (
+        <PreviewPanel
+          track={previewTrack}
+          liveDeck={liveDeck}
+          onSendToDeck={onLoadToDeck}
+          onSaveBpm={(id, bpm) => setBpmOverrides((prev) => ({ ...prev, [id]: bpm }))}
+          onClose={() => setPreviewTrackId(null)}
+        />
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* ================= LEFT COLUMN: SEARCH & TRACKLIST TABLE ================= */}
@@ -281,12 +269,13 @@ export const Library: React.FC<LibraryProps> = ({
                         <td className="py-2 px-3 text-right">
                           <div className="flex gap-1 justify-end items-center">
                             <button
-                              onClick={() => handleOpenPreview(track)}
+                              onClick={() => setPreviewTrackId(track.id)}
+                              aria-label={`Vista previa de ${track.title}`}
                               className="px-1.5 sm:px-2 py-1 text-[9px] font-bold border rounded uppercase transition bg-zinc-900 border-zinc-800 text-purple-400 hover:bg-purple-950/40 hover:border-purple-800/80"
-                              title="Previsualizar aislado del mix y detectar BPM con Tap Tempo"
+                              title="Escuchar antes de mezclar y elegir a qué deck enviarlo"
                             >
                               <Eye className="w-3 h-3 inline sm:hidden" />
-                              <span className="hidden sm:inline">PREVIEW ↗</span>
+                              <span className="hidden sm:inline">PREVIEW</span>
                             </button>
                             <button
                               onClick={() => onLoadToDeck(track, "A")}

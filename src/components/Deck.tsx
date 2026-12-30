@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, ShieldAlert, AlertCircle, ArrowUpRight, Monitor } from "lucide-react";
+import { Play, Pause, RotateCcw, Zap, Flame, Compass, RefreshCw, VolumeX, Music, SkipBack, SkipForward, AlertCircle, ArrowUpRight, Monitor } from "lucide-react";
 import { DJTrack } from "../types";
 
 interface DeckProps {
@@ -31,9 +31,11 @@ interface DeckProps {
   onSeek?: (time: number) => void;
   onLoopChange?: (active: boolean, start: number, end: number, beats: number | null) => void;
 
-  // Emergency offline fallback: load a local MP3 straight into this deck
+  // Local music: plays from the phone, works offline and with the screen locked
   emergencyAudioRef: React.MutableRefObject<HTMLAudioElement | null>;
-  onLoadEmergencyFile: (file: File) => void;
+  onLoadEmergencyFiles: (files: File[]) => void;
+  onSkipLocal: (direction: 1 | -1) => void;
+  hasNextLocal: boolean;
 }
 
 export const Deck: React.FC<DeckProps> = ({
@@ -57,7 +59,9 @@ export const Deck: React.FC<DeckProps> = ({
   onSeek,
   onLoopChange,
   emergencyAudioRef,
-  onLoadEmergencyFile
+  onLoadEmergencyFiles,
+  onSkipLocal,
+  hasNextLocal
 }) => {
   const emergencyFileInputRef = useRef<HTMLInputElement>(null);
   const playerContainerId = `youtube-player-container-${id}`;
@@ -256,11 +260,11 @@ export const Deck: React.FC<DeckProps> = ({
     setHotCues(newCues);
   };
 
-  // Emergency MP3 fallback: user picked a local file from disk (no internet involved)
+  // User picked one or more local audio files; several files become a queue
   const handleEmergencyFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onLoadEmergencyFile(file);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) {
+      onLoadEmergencyFiles(files);
     }
     e.target.value = ""; // allow re-selecting the same file later
   };
@@ -416,20 +420,21 @@ export const Deck: React.FC<DeckProps> = ({
             </button>
           </div>
 
-          {/* Emergency offline fallback: load a local MP3 straight into this deck */}
+          {/* Local music: load audio files from the device into this deck */}
           <button
             type="button"
             onClick={() => emergencyFileInputRef.current?.click()}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-lg border border-red-900/60 bg-red-950/20 text-red-400 hover:bg-red-950/40 hover:border-red-700 text-[9px] font-mono font-bold uppercase tracking-wider transition"
-            title="Sin internet: cargar un MP3 local en este deck"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-lg border border-emerald-900/60 bg-emerald-950/20 text-emerald-400 hover:bg-emerald-950/40 hover:border-emerald-700 text-[9px] font-mono font-bold uppercase tracking-wider transition"
+            title="Cargar canciones de tu dispositivo: suenan sin internet y con el celular bloqueado"
             id={`btn-emergency-${id}`}
           >
-            <ShieldAlert className="w-3 h-3" />
-            SIN INTERNET
+            <Music className="w-3 h-3" />
+            MÚSICA LOCAL
           </button>
           <input
             ref={emergencyFileInputRef}
             type="file"
+            multiple
             accept="audio/*,.mp3"
             onChange={handleEmergencyFileChange}
             className="hidden"
@@ -559,19 +564,38 @@ export const Deck: React.FC<DeckProps> = ({
             </div>
           )}
 
-          {/* Emergency Local File Overlay (no video to render — this deck is running an offline MP3) */}
+          {/* Local music overlay (no video to render) */}
           {track?.isLocalFile && (
-            <div className="absolute inset-0 bg-red-950/20 z-20 flex flex-col items-center justify-center p-3 text-center select-none border border-red-900/40">
-              <ShieldAlert className={`w-8 h-8 text-red-400 ${isPlaying ? "animate-pulse" : ""}`} />
-              <span className="text-[9px] text-red-400 font-mono tracking-widest uppercase font-bold mt-2">
-                MODO EMERGENCIA • ARCHIVO LOCAL
+            <div className="absolute inset-0 bg-zinc-950 z-20 flex flex-col items-center justify-center p-3 text-center select-none border border-emerald-900/40">
+              <Music className={`w-6 h-6 text-emerald-400 ${isPlaying ? "animate-pulse" : ""}`} />
+              <span className="text-[9px] text-emerald-400 font-mono tracking-widest uppercase font-bold mt-2">
+                {track.artist}
               </span>
               <span className="text-[10px] text-zinc-300 font-mono mt-1 truncate max-w-full px-2">
                 {track.title}
               </span>
               <span className="text-[8px] text-zinc-500 font-mono mt-1 uppercase">
-                Sin conexión a YouTube requerida
+                Suena con la pantalla bloqueada
               </span>
+              <div className="flex gap-2 mt-2">
+                <button
+                  type="button"
+                  onClick={() => onSkipLocal(-1)}
+                  aria-label="Canción anterior"
+                  className="h-9 w-11 flex items-center justify-center rounded-lg border border-zinc-700 text-zinc-300 hover:text-white"
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSkipLocal(1)}
+                  disabled={!hasNextLocal}
+                  aria-label="Canción siguiente"
+                  className="h-9 w-11 flex items-center justify-center rounded-lg border border-zinc-700 text-zinc-300 hover:text-white disabled:opacity-30"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -592,7 +616,11 @@ export const Deck: React.FC<DeckProps> = ({
           )}
 
           {/* Real YouTube Player Frame */}
-          <div className="w-full h-full" id={playerContainerId} />
+          {/* YouTube replaces the inner div with its iframe. The wrapper keeps that away from React:
+              without it, showing any overlay above crashes the app (insertBefore on a removed node). */}
+          <div className="w-full h-full">
+            <div className="w-full h-full" id={playerContainerId} />
+          </div>
 
           {/* Neon overlay corner frames */}
           <div className={`absolute top-2 left-2 w-3 h-3 border-t-2 border-l-2 ${cornerBorderClass} z-10`} />

@@ -8,7 +8,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 125,
     genre: "Tech House",
     duration: "4:08",
-    youtubeId: "vjxXGzD0908"
+    youtubeId: "u31thuMehjM"
   },
   {
     id: "track-2",
@@ -17,7 +17,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 123,
     genre: "House",
     duration: "5:20",
-    youtubeId: "FGBhQAkFHWY"
+    youtubeId: "FGBhQbmPwH8"
   },
   {
     id: "track-3",
@@ -35,7 +35,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 100,
     genre: "Reggaeton",
     duration: "4:00",
-    youtubeId: "qr7_aLYC73E"
+    youtubeId: "p38WgakuYDo"
   },
   {
     id: "track-5",
@@ -53,7 +53,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 126,
     genre: "House",
     duration: "4:27",
-    youtubeId: "b_K9S-B31gA"
+    youtubeId: "Q22MCFC0CP0"
   },
   {
     id: "track-7",
@@ -62,7 +62,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 135,
     genre: "Techno",
     duration: "6:24",
-    youtubeId: "P1ZAn_bO-P8"
+    youtubeId: "4qJdigju5UM"
   },
   {
     id: "track-8",
@@ -80,7 +80,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     bpm: 130,
     genre: "Reggaeton / Latin",
     duration: "4:47",
-    youtubeId: "y8trd3HJt10"
+    youtubeId: "y8trd3gjJt0"
   },
   {
     id: "track-10",
@@ -88,7 +88,7 @@ export const PRESET_TRACKS: DJTrack[] = [
     artist: "Lofi Beats",
     bpm: 80,
     genre: "Lofi Hip Hop",
-    duration: "15:00",
-    youtubeId: "5qap5aO4i9A"
+    duration: "1:01:14",
+    youtubeId: "lTRiuFIWV54"
   }
 ];
