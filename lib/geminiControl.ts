@@ -47,8 +47,11 @@ function keepToRequest(result: any, prompt: string) {
 
   // A song that wasn't said to be in the library has to be searched for
   const load = actions.find((a: any) => a?.action === "loadTrack" && a.value);
-  if (load && music?.query && SAYS_SAVED.test(prompt)) {
-    actions = actions.filter((a: any) => a?.action !== "loadTrack"); // the saved list already covers it
+  // "Play my list" names no song: any song Gemini loads for it is its own guess
+  const namesSong = load && !SAYS_SAVED.test(load.value) && prompt.toLowerCase().includes(String(load.value).toLowerCase());
+  if (SAYS_SAVED.test(prompt) && !namesSong && (load || music?.query)) {
+    music = music?.query ? music : { query: prompt, count: 8, deck: null, play: true, match: null };
+    actions = actions.filter((a: any) => a?.action !== "loadTrack" && a?.action !== "play");
   } else if (load && !SAYS_SAVED.test(prompt)) {
     const plays = (a: any) => a?.action === "play" && a.target === load.target;
     music = music?.query ? music : {
