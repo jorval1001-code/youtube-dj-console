@@ -26,15 +26,45 @@ const describeMixer = (mixer: any = {}) =>
     .join("");
 
 const buildPrompt = (prompt: string, state: any = {}) => `You control a two-deck DJ console. Answer only with JSON:
-{"reasoning":string,"actions":[{"target":string,"action":string,"value":any}],"music":null|{"query":string,"count":number,"longMixes":boolean,"deck":"A"|"B"|null,"play":boolean,"source":"saved"|"new"|null,"match":{"song":string|null,"artist":string|null,"genre":string|null}}}
+{"reasoning":string,"actions":[{"target":string,"action":string,"value":any}],"music":null|{"query":string,"count":number,"longMixes":boolean,"deck":"A"|"B"|null,"play":boolean,"match":{"song":string|null,"artist":string|null,"genre":string|null}}}
 reasoning: Spanish, at most 15 words, what you are doing.
-actions, target deckA|deckB: play, pause, setVolume 0..100, setPitch -10..10, loadTrack (value: title or artist, only for one song the user says is in their library).
+actions, target deckA|deckB: play, pause, setVolume 0..100, setPitch -10..10, loadTrack (value: title or artist, only for one song the user says is in their library; otherwise use music).
 actions, target mixer: setCrossfader -100(A)..100(B), setGainA|setGainB 0..100, setFilterA|setFilterB -50..50, setEqHighA|setEqHighB|setEqMidA|setEqMidB|setEqLowA|setEqLowB -12..12.
-music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs; for "more like this", its genre and era with other artists. count: 1 for one specific song, else 8 unless told (max 15). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. source: "saved" if they ask for their saved list or songs already played, "new" if they ask for new or different ones, else null. match: only what they named (genre in one or two words; for "more like this" the genre of what is playing), else null. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
+music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs; for "more like this", its genre and era with other artists. count: 1 for one specific song, else 8 unless told (max 15). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. match: only what they named (genre in one or two words; for "more like this" the genre of what is playing), else null. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
 ${describeDeck("Deck A", state.deckA)}
 ${describeDeck("Deck B", state.deckB)}
 ${describeMixer(state.mixer)}
 User: ${JSON.stringify(prompt.slice(0, 500))}`;
+
+const SAYS_SAVED = /bibliotec|\blista|guardad|ya (escuch|son|pas)|library|playlist|saved/i;
+const SAYS_NEW = /nuev|\botr[oa]s?\b|distint|diferent|\bnew\b|different/i;
+const SAYS_DECK = /deck|plato|bandeja|\blado\b/i;
+
+/** Gemini guesses at things nobody said; these three are taken only from the DJ's own words. */
+function keepToRequest(result: any, prompt: string) {
+  let music = result.music;
+  let actions = Array.isArray(result.actions) ? result.actions : [];
+
+  // A song that wasn't said to be in the library has to be searched for
+  const load = actions.find((a: any) => a?.action === "loadTrack" && a.value);
+  if (load && !SAYS_SAVED.test(prompt)) {
+    const plays = (a: any) => a?.action === "play" && a.target === load.target;
+    music = music?.query ? music : {
+      query: String(load.value),
+      count: 1,
+      deck: load.target === "deckB" ? "B" : "A",
+      play: actions.some(plays),
+      match: { song: String(load.value) },
+    };
+    actions = actions.filter((a: any) => a?.action !== "loadTrack" && !plays(a));
+  }
+
+  if (music) {
+    const source = SAYS_NEW.test(prompt) ? "new" : SAYS_SAVED.test(prompt) ? "saved" : null;
+    music = { ...music, source, deck: SAYS_DECK.test(prompt) ? music.deck : null };
+  }
+  return { ...result, actions, music };
+}
 
 export async function runGeminiControl(
   body: ControlRequest,
@@ -52,7 +82,7 @@ export async function runGeminiControl(
 
   const result = body.music
     ? { reasoning: "Buscando música nueva para ti.", actions: [], music: body.music }
-    : await askGeminiJson(buildPrompt(prompt, body.currentState), keys.gemini, 28000, usage);
+    : keepToRequest(await askGeminiJson(buildPrompt(prompt, body.currentState), keys.gemini, 28000, usage), prompt);
 
   const { music } = result;
   if (typeof music?.query !== "string" || !music.query.trim()) return { ...result, music: null, usage };
