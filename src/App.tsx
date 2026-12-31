@@ -221,6 +221,7 @@ export default function App({ profileName }: { profileName: string }) {
   const autoDjTransitioningRef = useRef(false);
   const autoDjPlaylistRef = useRef<DJTrack[]>([]); // music brought by the AI, played in order first
   const autoDjHasPlaylistRef = useRef(false); // playing what was asked for: when it runs out the AI brings more
+  const partyStartRef = useRef(0);
   const autoDjPartyRef = useRef<Party | null>(null); // the party being played: the AI goes on with it
   const autoDjMixNowRef = useRef(false); // the DJ asked for new music: don't wait for the song to end
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set()); // oldest first
@@ -1380,7 +1381,10 @@ export default function App({ profileName }: { profileName: string }) {
         else if (party) showAiToast(`Fiesta armada con ${found} temas: ${data.blocks.join(", ")}.`);
         else showAiToast(found ? `${found === 1 ? "1 tema nuevo" : `${found} temas nuevos`} en tu biblioteca: ${data.music.tracks[0].title}${found > 1 ? "..." : ""}` : data.reasoning || "Listo.");
         applyGeminiRef.current(data); // last, so its own notices win
-        if (party && found) autoDjPartyRef.current = party;
+        if (party && found) {
+          autoDjPartyRef.current = party;
+          partyStartRef.current = Date.now();
+        }
       } catch (err: any) {
         console.error(err);
         const message = err.message || "Error al comunicarse con la IA de Gemini.";
@@ -1617,6 +1621,12 @@ export default function App({ profileName }: { profileName: string }) {
   const ratedTitles = (rating: number) =>
     libraryTracks.filter((t) => ratings[t.id] === rating).slice(-8).map((t) => `${t.title} - ${t.artist}`);
 
+  // The party being played and the minutes since it began
+  const partyNow = () => ({
+    party: autoDjPartyRef.current,
+    elapsed: Math.round((Date.now() - partyStartRef.current) / 60000),
+  });
+
   const recentTitles = (leadTrack: DJTrack) =>
     [...autoDjPlayedIdsRef.current].reverse()
       .map((id) => libraryTracks.find((t) => t.id === id))
@@ -1684,7 +1694,7 @@ export default function App({ profileName }: { profileName: string }) {
         const { title, artist, genre } = leadTrack;
         const data = await callAi({
           prompt: "",
-          refill: { need, title, artist, genre, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), party: autoDjPartyRef.current },
+          refill: { need, title, artist, genre, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), ...partyNow() },
         });
         setGeminiResponse(data);
         if (data.music?.error) throw new Error(data.music.error);
@@ -1747,7 +1757,7 @@ export default function App({ profileName }: { profileName: string }) {
         if (autoDjPlaylistRef.current.length >= AUTO_DJ_MIN_UPCOMING) return; // a request brought music meanwhile
         const { title, artist, bpm } = example;
         const genre = wantedGenre === ALL_GENRES ? example.genre : wantedGenre;
-        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), party: autoDjPartyRef.current } });
+        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), ...partyNow() } });
         setGeminiResponse(data);
         if (data.music?.error) throw new Error(data.music.error);
         const found: DJTrack[] = data.music.tracks.filter((t: DJTrack) => isAvailable(t, leadTrack));

@@ -197,8 +197,22 @@ const words = (text: string) =>
 
 const OTHER_VERSION = /karaoke|cover|instrumental|en vivo|\blive\b|remix|reacc|tutorial|letra|lyric|sped|slowed|nightcore/i;
 
-/** Finds these very songs with a single search ("a"|"b"|"c"), in the same order. Those not found are left out. */
+// With 6 songs in a search YouTube finds nearly all; with 12, less than a third
+const SONGS_PER_SEARCH = 6;
+
+/** Finds these very songs, in the same order. Those not found are left out. */
 export async function findSongs(songs: WantedSong[], apiKey: string, country?: string): Promise<FoundTrack[]> {
+  const groups: WantedSong[][] = [];
+  for (let i = 0; i < songs.length; i += SONGS_PER_SEARCH) groups.push(songs.slice(i, i + SONGS_PER_SEARCH));
+  const results = await Promise.allSettled(groups.map((group) => findGroup(group, apiKey, country)));
+  const found = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+  const failure = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+  if (failure && found.length === 0) throw failure.reason;
+  return found;
+}
+
+/** A single search for several songs: "a"|"b"|"c". */
+async function findGroup(songs: WantedSong[], apiKey: string, country?: string): Promise<FoundTrack[]> {
   const query = songs.map((s) => `"${s.artist} ${s.title}"`).join("|");
   const videos = (await searchYouTube(query, apiKey, country)).filter((c) => c.seconds >= 90 && c.seconds <= 600);
   return songs.flatMap((song) => {

@@ -5,12 +5,15 @@ export interface Party {
   type: string;
   ages: [number, number][]; // age ranges of the guests; empty: all ages
   notes: string; // the DJ's own words
+  hours: number; // how long it lasts; 0: not said
 }
 
 type Keys = { gemini: string; youtube: string };
 
-const BLOCKS = 4; // one YouTube search each, of the 100 a day
+// Every 6 songs are a YouTube search, of the 100 a day
+const BLOCKS = 4;
 const SONGS_PER_BLOCK = 12;
+const HOURS_PLANNED = 2.75; // what those songs last. The refills cover the rest of the party.
 
 const clean = (text: unknown, max: number) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -20,6 +23,7 @@ export const readParty = (raw: any): Party => ({
     .filter((r: any) => Array.isArray(r) && r.length === 2 && r.every((n: any) => Number.isInteger(n) && n >= 0 && n <= 110))
     .slice(0, 6),
   notes: clean(raw?.notes, 200),
+  hours: Number(raw?.hours) >= 1 && Number(raw?.hours) <= 12 ? Number(raw.hours) : 0,
 });
 
 const hasMinors = ({ ages }: Party) => ages.some(([from]) => from < 18);
@@ -58,12 +62,17 @@ const unique = (tracks: FoundTrack[]) => tracks.filter((t, i) => tracks.findInde
 export async function findParty(
   party: Party, keys: Keys, usage: TokenUsage, country?: string
 ): Promise<{ tracks: FoundTrack[]; blocks: string[]; reasoning: string }> {
+  const isLong = party.hours > HOURS_PLANNED;
+  // A short party needs fewer songs
+  const perBlock = party.hours && !isLong ? Math.max(6, Math.ceil((party.hours / HOURS_PLANNED) * SONGS_PER_BLOCK)) : SONGS_PER_BLOCK;
   let plan: any = {};
   try {
     plan = await askGeminiJson(`You are a party DJ. ${describe(party, country)}
-Choose ${BLOCKS} blocks of ${SONGS_PER_BLOCK} songs in playing order, from warm-up to the peak and the closing. The type of party decides the style and the guests decide the eras: every group gets at least one block of its own best years. Use what is really played at such parties in that country.
+Choose ${BLOCKS} blocks of ${perBlock} songs in playing order, ${isLong
+  ? `for only the first ${HOURS_PLANNED} hours of a party of ${party.hours}: arrival, warm-up and first dance sets. No closing or farewell: it goes on after them`
+  : "from warm-up to the peak and the closing"}. The type of party decides the style and the guests decide the eras: every group gets at least one block of its own best years. Use what is really played at such parties in that country.
 ${SONGS}
-Answer only with JSON: {"reasoning":string (Spanish, at most 20 words),"blocks":[{"name":string (Spanish, at most 4 words),"songs":[[...]]}]}`, keys.gemini, 28000, usage);
+Answer only with JSON: {"reasoning":string (Spanish, at most 20 words),"blocks":[{"name":string (Spanish, at most 4 words),"songs":[[...]]}]}`, keys.gemini, 45000, usage, 1.6);
   } catch (err) {
     console.warn("Gemini could not plan the party:", err);
   }
@@ -78,13 +87,11 @@ Answer only with JSON: {"reasoning":string (Spanish, at most 20 words),"blocks":
     return { tracks: await findMusic(request, describe(party, country), keys, usage, country), blocks: [party.type], reasoning: "" };
   }
 
-  const results = await Promise.allSettled(blocks.map((b: any) => findSongs(b.songs, keys.youtube, country)));
-  const found = results.map((r) => (r.status === "fulfilled" ? (r.value as FoundTrack[]) : []));
-  const failure = results.find((r) => r.status === "rejected");
-  if (failure && found.every((tracks) => tracks.length === 0)) throw (failure as PromiseRejectedResult).reason;
+  const tracks = unique(await findSongs(blocks.flatMap((b: any) => b.songs), keys.youtube, country));
+  const titles = new Set(tracks.map((t) => t.title));
   return {
-    tracks: unique(found.flat()),
-    blocks: blocks.filter((_: any, i: number) => found[i].length > 0).map((b: any) => b.name),
+    tracks,
+    blocks: blocks.filter((b: any) => b.songs.some((s: WantedSong) => titles.has(s.title))).map((b: any) => b.name),
     reasoning: clean(plan.reasoning, 200),
   };
 }
@@ -95,13 +102,25 @@ const NEEDS: Record<string, string> = {
   hit: "The dance floor is emptying: choose safe hits that nearly everyone knows and sings.",
 };
 
-/** One more search, for a party that runs out of songs or a dance floor that needs something else. */
+/** Which moment of the party it is. */
+const moment = ({ hours }: Party, elapsed: unknown) => {
+  const played = Number(elapsed) / 60;
+  if (!hours || !(played >= 0)) return "";
+  const left = hours - played;
+  const now = left <= 0.75 ? "the closing: the biggest sing-along anthems and farewell songs"
+    : played / hours < 0.25 ? "still warming up"
+    : "the main dance time: keep it high, with a slower breather now and then, and no farewell songs yet";
+  return ` It lasts ${hours} hours and ${played.toFixed(1)} have passed; it is ${now}.`;
+};
+
+/** More songs, for a party that runs out of songs or a dance floor that needs something else. */
 export async function findMore(refill: any, keys: Keys, usage: TokenUsage, country?: string): Promise<FoundTrack[]> {
   const list = (raw: unknown, max: number) => (Array.isArray(raw) ? raw : []).slice(0, max).map((t) => clean(t, 100)).join("; ");
   const onAir = `"${clean(refill.title, 100)}" by ${clean(refill.artist, 100)} (${clean(refill.genre, 30)})`;
   const liked = list(refill.liked, 8);
   const disliked = list(refill.disliked, 8);
-  const answer = await askGeminiJson(`You are a party DJ. ${refill.party ? describe(readParty(refill.party), country) : `A DJ session${country ? ` in country ${country}` : ""}.`}
+  const party = refill.party ? readParty(refill.party) : null;
+  const answer = await askGeminiJson(`You are a party DJ. ${party ? describe(party, country) + moment(party, refill.elapsed) : `A DJ session${country ? ` in country ${country}` : ""}.`}
 On air: ${onAir}. Played before, newest first: ${list(refill.recent, 12) || "nothing"}.${liked ? ` People liked: ${liked}.` : ""}${disliked ? ` People did not like: ${disliked}; avoid that kind.` : ""}
 ${NEEDS[refill.need] ?? "Choose what comes next; change era or genre if the latest are all alike."} Not those already played.
 Choose ${SONGS_PER_BLOCK} songs, best first. ${SONGS}

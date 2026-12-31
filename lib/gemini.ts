@@ -16,8 +16,9 @@ const ROUNDS = 3;
 /**
  * Asks Gemini for a JSON answer. "High demand" errors usually clear within seconds, so it goes
  * round the models again, with a growing pause, for as long as `budgetMs` allows.
+ * `patience` stretches the time each model gets, for long answers.
  */
-export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: number, usage: TokenUsage): Promise<any> {
+export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: number, usage: TokenUsage, patience = 1): Promise<any> {
   const ai = new GoogleGenAI({ apiKey });
   const deadline = Date.now() + budgetMs;
   let lastError: unknown;
@@ -38,7 +39,7 @@ export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: nu
           config: {
             responseMimeType: "application/json",
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }, // simple choices; the larger model defaults to more
-            abortSignal: AbortSignal.timeout(Math.min(timeoutMs, timeLeft)),
+            abortSignal: AbortSignal.timeout(Math.min(timeoutMs * patience, timeLeft)),
           },
         });
         const tokens = response.usageMetadata;

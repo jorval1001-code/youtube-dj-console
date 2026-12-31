@@ -3,7 +3,10 @@ export interface Party {
   type: string;
   ages: [number, number][];
   notes: string;
+  hours: number; // how long it lasts; 0: not said
 }
+
+export const PARTY_HOURS = [2, 4, 6, 8];
 
 export const PARTY_TYPES = [
   { name: "Fiesta de 15", words: /\b(15|quince)\b|quincea/ },

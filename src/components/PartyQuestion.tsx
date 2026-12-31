@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { PartyPopper } from "lucide-react";
-import { AGE_GROUPS, PARTY_TYPES, Party, guessPartyType } from "../party";
+import { AGE_GROUPS, PARTY_HOURS, PARTY_TYPES, Party, guessPartyType } from "../party";
 
 interface PartyQuestionProps {
   request: string; // what the DJ wrote; empty when they used the button
@@ -13,6 +13,7 @@ interface PartyQuestionProps {
 export const PartyQuestion: React.FC<PartyQuestionProps> = ({ request, onBuild, onSearchOnly, onCancel }) => {
   const [type, setType] = useState(() => guessPartyType(request));
   const [ages, setAges] = useState<string[]>([]);
+  const [hours, setHours] = useState(0);
   const [notes, setNotes] = useState("");
 
   const chip = (isOn: boolean) =>
@@ -27,6 +28,7 @@ export const PartyQuestion: React.FC<PartyQuestionProps> = ({ request, onBuild, 
           type: type || "Fiesta",
           ages: AGE_GROUPS.filter((g) => ages.includes(g.name)).map((g) => g.range),
           notes: [request, notes.trim()].filter(Boolean).join(". "),
+          hours,
         });
       }}
       className="rounded-xl border border-purple-600 bg-zinc-950 text-zinc-100 px-4 py-3 text-xs shadow-2xl space-y-3 max-h-[80dvh] overflow-y-auto"
@@ -53,6 +55,14 @@ export const PartyQuestion: React.FC<PartyQuestionProps> = ({ request, onBuild, 
             </button>
           );
         })}
+      </div>
+      <p className="font-bold">¿Cuánto dura? <span className="font-normal text-zinc-400">Para dejar el cierre para el final.</span></p>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Duración">
+        {PARTY_HOURS.map((h) => (
+          <button key={h} type="button" aria-pressed={hours === h} onClick={() => setHours(hours === h ? 0 : h)} className={chip(hours === h)}>
+            {h} horas
+          </button>
+        ))}
       </div>
       <label className="block">
         ¿Algo más? <span className="text-zinc-400">(opcional)</span>
