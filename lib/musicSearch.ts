@@ -193,37 +193,55 @@ const toTrack = (c: Candidate, label: Partial<WantedSong>): FoundTrack => {
 };
 
 const words = (text: string) =>
-  text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f'’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 const OTHER_VERSION = /karaoke|cover|instrumental|en vivo|\blive\b|remix|reacc|tutorial|letra|lyric|sped|slowed|nightcore/i;
 
-// With 6 songs in a search YouTube finds nearly all; with 12, less than a third
+// With 6 songs in a search YouTube finds most; with 12, less than a third
 const SONGS_PER_SEARCH = 6;
+// Many versions of a huge hit can fill the results and hide the other songs, so those are searched
+// again without it: at most this many more searches
+const MAX_RETRIES = 2;
 
 /** Finds these very songs, in the same order. Those not found are left out. */
 export async function findSongs(songs: WantedSong[], apiKey: string, country?: string): Promise<FoundTrack[]> {
-  const groups: WantedSong[][] = [];
-  for (let i = 0; i < songs.length; i += SONGS_PER_SEARCH) groups.push(songs.slice(i, i + SONGS_PER_SEARCH));
-  const results = await Promise.allSettled(groups.map((group) => findGroup(group, apiKey, country)));
-  const found = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-  const failure = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
-  if (failure && found.length === 0) throw failure.reason;
-  return found;
+  const key = (s: WantedSong) => words(`${s.artist} ${s.title}`).join(" ");
+  const wanted = songs.filter((s, i) => songs.findIndex((o) => key(o) === key(s)) === i);
+  const found = new Map<WantedSong, FoundTrack>();
+
+  const search = async (list: WantedSong[]) => {
+    const groups: WantedSong[][] = [];
+    for (let i = 0; i < list.length; i += SONGS_PER_SEARCH) groups.push(list.slice(i, i + SONGS_PER_SEARCH));
+    const results = await Promise.allSettled(groups.map(async (group) => {
+      const query = group.map((s) => `"${s.artist} ${s.title}"`).join("|");
+      const videos = (await searchYouTube(query, apiKey, country)).filter((c) => c.seconds >= 90 && c.seconds <= 600);
+      for (const song of group) {
+        const best = bestVersion(song, videos);
+        if (best) found.set(song, toTrack(best, song));
+      }
+    }));
+    return results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+  };
+
+  const failure = await search(wanted);
+  if (failure && found.size === 0) throw failure.reason;
+  const missing = wanted.filter((s) => !found.has(s));
+  // Not worth a search for one or two, nor when YouTube is already refusing them
+  if (!failure && missing.length > 2) await search(missing.slice(0, MAX_RETRIES * SONGS_PER_SEARCH));
+
+  console.log(`Songs found: ${found.size}/${wanted.length}. Missing: ${wanted.filter((s) => !found.has(s)).map(key).join("; ")}`);
+  return wanted.flatMap((s) => found.get(s) ?? []);
 }
 
-/** A single search for several songs: "a"|"b"|"c". */
-async function findGroup(songs: WantedSong[], apiKey: string, country?: string): Promise<FoundTrack[]> {
-  const query = songs.map((s) => `"${s.artist} ${s.title}"`).join("|");
-  const videos = (await searchYouTube(query, apiKey, country)).filter((c) => c.seconds >= 90 && c.seconds <= 600);
-  return songs.flatMap((song) => {
-    const title = words(song.title.replace(/\(.*?\)|\[.*?\]/g, " "));
-    const artist = words(song.artist).filter((w) => w.length > 2);
-    const versions = videos.filter((v) => {
-      const inTitle = new Set(words(v.title));
-      const inAll = new Set([...inTitle, ...words(v.channel)]);
-      return title.length > 0 && title.every((w) => inTitle.has(w)) && (artist.length === 0 || artist.some((w) => inAll.has(w)));
-    });
-    const best = versions.find((v) => !OTHER_VERSION.test(v.title)) ?? versions[0];
-    return best ? [toTrack(best, song)] : [];
+/** The video of a song, rather a proper one than a karaoke or live version. */
+function bestVersion(song: WantedSong, videos: Candidate[]): Candidate | undefined {
+  // Without "(...)" and "feat. ...", which each upload writes in its own way
+  const title = words(song.title.replace(/\(.*?\)|\[.*?\]/g, " ").replace(/\b(feat|ft)\b.*/i, " "));
+  const artist = words(song.artist).filter((w) => w.length > 2);
+  const versions = videos.filter((v) => {
+    const inTitle = new Set(words(v.title));
+    const inAll = new Set([...inTitle, ...words(v.channel)]);
+    return title.length > 0 && title.every((w) => inTitle.has(w)) && (artist.length === 0 || artist.some((w) => inAll.has(w)));
   });
+  return versions.find((v) => !OTHER_VERSION.test(v.title)) ?? versions[0];
 }

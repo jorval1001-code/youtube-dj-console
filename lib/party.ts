@@ -56,6 +56,10 @@ const readSongs = (raw: unknown): WantedSong[] =>
       genre, bpm, energy, fame,
     }));
 
+const MAX_PER_ARTIST = 2;
+const varied = (songs: WantedSong[]) =>
+  songs.filter((s, i) => songs.slice(0, i).filter((o) => o.artist.toLowerCase() === s.artist.toLowerCase()).length < MAX_PER_ARTIST);
+
 const unique = (tracks: FoundTrack[]) => tracks.filter((t, i) => tracks.findIndex((o) => o.id === t.id) === i);
 
 /** Chooses the songs of the party in blocks, from warm-up to the end, and finds them on YouTube. */
@@ -87,7 +91,7 @@ Answer only with JSON: {"reasoning":string (Spanish, at most 20 words),"blocks":
     return { tracks: await findMusic(request, describe(party, country), keys, usage, country), blocks: [party.type], reasoning: "" };
   }
 
-  const tracks = unique(await findSongs(blocks.flatMap((b: any) => b.songs), keys.youtube, country));
+  const tracks = unique(await findSongs(varied(blocks.flatMap((b: any) => b.songs)), keys.youtube, country));
   const titles = new Set(tracks.map((t) => t.title));
   return {
     tracks,
@@ -107,7 +111,7 @@ const moment = ({ hours }: Party, elapsed: unknown) => {
   const played = Number(elapsed) / 60;
   if (!hours || !(played >= 0)) return "";
   const left = hours - played;
-  const now = left <= 0.75 ? "the closing: the biggest sing-along anthems and farewell songs"
+  const now = left <= 0.75 ? "the closing: the last songs of the night at such parties in that country, that everyone sings hugging"
     : played / hours < 0.25 ? "still warming up"
     : "the main dance time: keep it high, with a slower breather now and then, and no farewell songs yet";
   return ` It lasts ${hours} hours and ${played.toFixed(1)} have passed; it is ${now}.`;
