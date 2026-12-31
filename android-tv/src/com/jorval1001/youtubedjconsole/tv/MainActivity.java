@@ -52,13 +52,18 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(true); // with onCreateWindow below: no pop-ups
         settings.setAllowFileAccess(false);
         String agent = settings.getUserAgentString();
-        settings.setUserAgentString(agent + " DJConsoleTV/1"); // the web app switches to its TV layout
+        // The web app switches to its TV layout, and tells when there is a version newer than this one
+        settings.setUserAgentString(agent + " DJConsoleTV/" + Updater.installedVersion(this));
 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 // Stay in the console; embedded YouTube players are not the main frame
-                return request.isForMainFrame() && !HOST.equals(request.getUrl().getHost());
+                if (!request.isForMainFrame()) return false;
+                if (!HOST.equals(request.getUrl().getHost())) return true;
+                if (!"/tv.apk".equals(request.getUrl().getPath())) return false;
+                updater.install();
+                return true;
             }
 
             @Override
@@ -108,9 +113,8 @@ public class MainActivity extends Activity {
                     .setPositiveButton("Continuar", null)
                     .show();
         }
-        web.loadUrl(HOME);
         updater = new Updater(this, HOME);
-        updater.check();
+        web.loadUrl(HOME);
     }
 
     private void showOffline() {

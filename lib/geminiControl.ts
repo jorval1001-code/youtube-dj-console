@@ -1,5 +1,5 @@
 import { askGeminiJson, TokenUsage } from "./gemini.js";
-import { findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
+import { DEFAULT_COUNT, MAX_CANDIDATES, findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
 
 interface ControlRequest {
   prompt?: string;
@@ -31,7 +31,7 @@ const buildPrompt = (prompt: string, state: any = {}) => `You control a two-deck
 reasoning: Spanish, at most 15 words, what you are doing.
 actions, target deckA|deckB: play, pause, setVolume 0..100, setPitch -10..10, loadTrack (value: title or artist, only for one song the user says is in their library; otherwise use music).
 actions, target mixer: setCrossfader -100(A)..100(B), setGainA|setGainB 0..100, setFilterA|setFilterB -50..50, setEqHighA|setEqHighB|setEqMidA|setEqMidB|setEqLowA|setEqLowB -12..12.
-music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs; for "more like this", its genre and era with other artists. count: 1 for one specific song, else 8 unless told (max 15). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. match: only what they named (genre in one or two words; for "more like this" the genre of what is playing), else null. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
+music: whenever the user wants music (genre, artist, song, rhythm, mood, era, "more like this"). The console searches YouTube with it, so any song is possible. query: search text for real songs; for "more like this", its genre and era with other artists. count: 1 for one specific song, else ${DEFAULT_COUNT} unless told (max ${MAX_CANDIDATES}). longMixes: only if they want long sets. deck: only if they name one. play: true to hear it ("pon", "reproduce", "quiero escuchar"), false to only bring it. match: only what they named (genre in one or two words; for "more like this" the genre of what is playing), else null. Leave actions empty unless they also ask for mixer changes. music is null if they only want to mix.
 ${describeDeck("Deck A", state.deckA)}
 ${describeDeck("Deck B", state.deckB)}
 ${describeMixer(state.mixer)}
@@ -54,7 +54,7 @@ Answer only with JSON: {"query":string}`, gemini, 12000, usage);
     console.warn("Gemini could not plan the refill, searching by genre:", err);
   }
   return {
-    music: { query, count: 8, longMixes: false, deck: null, play: false },
+    music: { query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false },
     bpm,
     prompt: `Songs to mix after "${title}" by ${artist}: same genre${genre ? ` (${genre})` : ""}${bpm ? `, close to ${bpm} BPM` : ""}. Not these: ${recent}`,
   };
@@ -84,7 +84,7 @@ function keepToRequest(result: any, prompt: string) {
   if (SAYS_SAVED.test(prompt) && (!namesSong || fromList) && (load || music?.query)) {
     music = music?.query ? music : {
       query: namesSong ? String(load.value) : prompt,
-      count: 8,
+      count: DEFAULT_COUNT,
       deck: null,
       play: true,
       match: namesSong ? { genre: String(load.value) } : null,
@@ -150,7 +150,7 @@ export async function runGeminiControl(
     try {
       const request = {
         query: music.query.trim().slice(0, 150),
-        count: Math.max(1, Math.min(15, Math.round(Number(music.count)) || 8)),
+        count: Math.max(1, Math.min(MAX_CANDIDATES, Math.round(Number(music.count)) || DEFAULT_COUNT)),
         longMixes: music.longMixes === true,
         bpm: refill?.bpm || undefined,
         playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),

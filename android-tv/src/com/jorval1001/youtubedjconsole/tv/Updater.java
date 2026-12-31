@@ -8,10 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.widget.Toast;
-
-import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -21,7 +20,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Offers the newer APK published on the site, if there is one. Android asks the user to confirm,
+ * Installs the APK published on the site, when the web console offers it. Android asks the user to confirm,
  * and rejects any file that isn't signed with the same key as the installed app.
  */
 class Updater {
@@ -41,10 +40,10 @@ class Updater {
                 try {
                     activity.startActivity(confirm);
                 } catch (RuntimeException e) {
-                    showFailure();
+                    showFailure(e.toString());
                 }
             } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
-                showFailure();
+                showFailure(status + " " + result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
             }
         }
     };
@@ -66,31 +65,15 @@ class Updater {
         activity.unregisterReceiver(results);
     }
 
-    void check() {
-        new Thread(() -> {
-            try {
-                JSONObject latest = new JSONObject(new String(download("tv.json"), "UTF-8"));
-                int installed = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionCode;
-                if (latest.getInt("versionCode") > installed) {
-                    String name = latest.getString("versionName");
-                    onScreen(() -> offer(name));
-                }
-            } catch (Exception e) {
-                // No connection or no answer: it is checked again the next time the app is opened
-            }
-        }).start();
+    static int installedVersion(Context context) {
+        try {
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionCode;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e); // it is this very app
+        }
     }
 
-    private void offer(String version) {
-        new AlertDialog.Builder(activity)
-                .setTitle("Hay una versión nueva de la app")
-                .setMessage("Versión " + version + ". No se pierden tus temas. La app se cierra al instalarla: ábrela de nuevo al terminar.")
-                .setPositiveButton("Actualizar", (dialog, button) -> install())
-                .setNegativeButton("Ahora no", null)
-                .show();
-    }
-
-    private void install() {
+    void install() {
         Toast.makeText(activity, "Descargando la versión nueva…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
@@ -112,17 +95,17 @@ class Updater {
                     session.commit(PendingIntent.getBroadcast(activity, id, result, flags).getIntentSender());
                 }
             } catch (Exception e) {
-                onScreen(this::showFailure);
+                onScreen(() -> showFailure(e.toString()));
             }
         }).start();
     }
 
-    private void showFailure() {
+    private void showFailure(String reason) {
         if (isClosed) return;
         new AlertDialog.Builder(activity)
                 .setTitle("No se pudo actualizar")
                 .setMessage("Puedes seguir usando la app. Para instalar la versión nueva a mano, escribe en Downloader:\n\n"
-                        + site.replace("https://", "") + "tv.apk")
+                        + site.replace("https://", "") + "tv.apk\n\nDetalle: " + reason)
                 .setPositiveButton("Entendido", null)
                 .show();
     }

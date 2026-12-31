@@ -1,6 +1,7 @@
 import { useState } from "react";
 import App from "./App";
 import { ProfilePicker } from "./components/ProfilePicker";
+import { TvUpdateNotice } from "./components/TvUpdateNotice";
 import { ExternalPlayerView } from "./components/ExternalPlayerView";
 import { watchForUpdates } from "./update";
 import { watchFullscreen } from "./fullscreen";
@@ -23,13 +24,19 @@ export default function Root() {
   if (screen === "A" || screen === "B" || screen === "dual") return <ExternalPlayerView playerType={screen} />;
 
   // The console reads the profile's data when it is mounted
-  if (profile) return <App profileName={profile.name} />;
   return (
-    <ProfilePicker
-      onEnter={(chosen) => {
-        enterProfile(chosen);
-        setProfile(chosen);
-      }}
-    />
+    <>
+      <TvUpdateNotice />
+      {profile ? (
+        <App profileName={profile.name} />
+      ) : (
+        <ProfilePicker
+          onEnter={(chosen) => {
+            enterProfile(chosen);
+            setProfile(chosen);
+          }}
+        />
+      )}
+    </>
   );
 }

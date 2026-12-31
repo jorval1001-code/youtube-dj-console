@@ -208,6 +208,7 @@ export default function App({ profileName }: { profileName: string }) {
   const autoDjActiveDeckRef = useRef<"A" | "B" | null>(null);
   const autoDjTransitioningRef = useRef(false);
   const autoDjPlaylistRef = useRef<DJTrack[]>([]); // music brought by the AI, played in order first
+  const autoDjHasPlaylistRef = useRef(false); // playing what was asked for: when it runs out the AI brings more
   const autoDjMixNowRef = useRef(false); // the DJ asked for new music: don't wait for the song to end
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set()); // oldest first
   const autoDjFailedIdsRef = useRef<Set<string>>(new Set()); // videos that gave an error
@@ -1176,6 +1177,7 @@ export default function App({ profileName }: { profileName: string }) {
       autoDjMixNowRef.current = true;
     }
     autoDjPlaylistRef.current = rest;
+    autoDjHasPlaylistRef.current = rest.length > 0;
   };
 
   // The answer can take a while, so act on the console as it is then, not as it was when asked
@@ -1448,7 +1450,7 @@ export default function App({ profileName }: { profileName: string }) {
 
   // Quick buttons with a fixed search: skips the AI call that would only write that same search
   const askForMusic = (what: string, query: string, genre: string) =>
-    handleAskGemini(`Trae y reproduce ${what}.`, { query, count: 8, longMixes: false, deck: null, play: true, match: { genre } });
+    handleAskGemini(`Trae y reproduce ${what}.`, { query, count: 20, longMixes: false, deck: null, play: true, match: { genre } });
 
   // Songs join the saved list once they have really been playing for a while
   useEffect(() => {
@@ -1573,6 +1575,7 @@ export default function App({ profileName }: { profileName: string }) {
   // A new genre changes what comes next. The song on air ends normally, and the DJ's own choice stays.
   const selectGenre = (genre: string) => {
     setSelectedGenre(genre);
+    autoDjHasPlaylistRef.current = false; // from now on, the library's songs of that genre
     const queued = autoDjQueuedRef.current;
     if (!queued?.isAutomatic || autoDjTransitioningRef.current || isOfGenre(queued.track, genre)) return;
     autoDjQueuedRef.current = null;
@@ -1584,8 +1587,12 @@ export default function App({ profileName }: { profileName: string }) {
   const refillAutoDj = (leadTrack: DJTrack) => {
     const refill = autoDjRefillRef.current;
     if (refill.pending || Date.now() < refill.nextAt) return;
+    // After a request, what was brought for it; old songs of the library that look alike don't count
+    const rest = autoDjHasPlaylistRef.current
+      ? []
+      : libraryTracks.filter((t) => selectedGenre !== ALL_GENRES || isSimilar(t, leadTrack));
     const upcoming = new Set(
-      [...autoDjPlaylistRef.current, ...libraryTracks.filter((t) => selectedGenre !== ALL_GENRES || isSimilar(t, leadTrack))]
+      [...autoDjPlaylistRef.current, ...rest]
         .filter((t) => isWanted(t) && isAvailable(t, leadTrack))
         .map((t) => t.id)
     );
@@ -1841,6 +1848,7 @@ export default function App({ profileName }: { profileName: string }) {
       stopAutoDjTimer();
       autoDjQueuedRef.current = null;
       autoDjPlaylistRef.current = [];
+      autoDjHasPlaylistRef.current = false;
       autoDjMixNowRef.current = false;
       autoDjTransitioningRef.current = false;
       autoDjActiveDeckRef.current = null;
