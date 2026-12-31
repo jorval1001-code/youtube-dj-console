@@ -1,4 +1,5 @@
 import { askGeminiJson, TokenUsage } from "./gemini.js";
+import { findParty, planPartyRefill, readParty } from "./party.js";
 import { DEFAULT_COUNT, MAX_CANDIDATES, findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
 
 interface ControlRequest {
@@ -6,6 +7,7 @@ interface ControlRequest {
   currentState?: any;
   music?: any; // a ready-made search from a quick button: skips the first Gemini call
   refill?: any; // the song on air and the latest ones: brings similar music for Auto DJ, instead of a prompt
+  party?: any; // type of party and ages of the guests: brings a whole set of songs
   hasSaved?: boolean; // the DJ has a saved list: return the search without running it, so they can choose
   refresh?: unknown; // YouTube ids to check, instead of a prompt
   exclude?: unknown; // YouTube ids already brought, so asking again gives different songs
@@ -38,12 +40,16 @@ ${describeMixer(state.mixer)}
 User: ${JSON.stringify(prompt.slice(0, 500))}`;
 
 /** What to search so Auto DJ can go on with the same style and tempo. */
-async function planRefill(refill: any, gemini: string, usage: TokenUsage) {
+async function planRefill(refill: any, gemini: string, usage: TokenUsage, country?: string) {
   const title = clean(refill.title);
   const artist = clean(refill.artist);
   const genre = /^youtube$/i.test(refill.genre) ? "" : clean(refill.genre);
   const bpm = Math.round(Number(refill.bpm)) || 0;
   const recent = (Array.isArray(refill.recent) ? refill.recent : []).slice(0, 12).map(clean).join("; ");
+  if (refill.party) {
+    const more = await planPartyRefill(readParty(refill.party), [title, recent].filter(Boolean).join("; "), gemini, usage, country);
+    return { music: { query: more.query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false }, bpm: 0, prompt: more.prompt };
+  }
   let query = `${genre || artist} ${genre ? "mejores canciones" : "mix"}`;
   try {
     const answer = await askGeminiJson(`A DJ is playing "${title}" by ${artist}${genre ? ` (${genre})` : ""}${bpm ? `, ${bpm} BPM` : ""}. Already played: ${recent || "nothing else"}.
@@ -125,7 +131,22 @@ export async function runGeminiControl(
   }
   if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
   const usage: TokenUsage = { calls: 0, input: 0, output: 0 };
-  const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage) : null;
+
+  if (body.party) {
+    if (!keys.youtube) throw new Error("YOUTUBE_API_KEY is not defined in environment variables");
+    const answer = (tracks: FoundTrack[], error: string | null, reasoning = "", blocks: string[] = []) =>
+      ({ reasoning, blocks, actions: [], music: { play: true, deck: null, tracks, error }, usage });
+    try {
+      const { tracks, blocks, reasoning } = await findParty(readParty(body.party), { gemini: keys.gemini, youtube: keys.youtube }, usage, country);
+      console.log(`Gemini usage: ${usage.calls} calls, ${usage.input} in, ${usage.output} out`);
+      return answer(tracks, tracks.length ? null : "No encontré temas para esa fiesta. Prueba con otras opciones.", reasoning, blocks);
+    } catch (err: any) {
+      console.error("Party search failed:", err);
+      return answer([], err.name === "TimeoutError" ? "YouTube tardó demasiado. Intenta de nuevo." : err.message);
+    }
+  }
+
+  const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage, country) : null;
   const prompt = refill?.prompt ?? String(body.prompt || "").trim();
 
   const result = refill

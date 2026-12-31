@@ -11,6 +11,8 @@ import { IS_TV } from "./tv";
 import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
 import { LockedPhoneLink } from "./components/LockedPhoneLink";
+import { PartyQuestion } from "./components/PartyQuestion";
+import { Party, isPartyRequest } from "./party";
 import { FullscreenButton } from "./components/FullscreenButton";
 import { setBusy } from "./update";
 import { HolidayGreeting, HolidayLights, SantaHat, Snow } from "./components/Holiday";
@@ -26,7 +28,7 @@ const PLAYED_AFTER_MS = 10000; // a song joins the saved list after sounding thi
 const MAX_AI_TRACKS = 200;
 const AI_TRACK_REFRESH_MS = 24 * 60 * 60 * 1000;
 const AI_TRACK_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-type AiRequest = { prompt: string; music?: object; refill?: object };
+type AiRequest = { prompt: string; music?: object; refill?: object; party?: Party };
 const isFreshTrack = (t: DJTrack) => !t.addedAt || Date.now() - t.addedAt < AI_TRACK_MAX_AGE_MS;
 
 declare global {
@@ -209,6 +211,7 @@ export default function App({ profileName }: { profileName: string }) {
   const autoDjTransitioningRef = useRef(false);
   const autoDjPlaylistRef = useRef<DJTrack[]>([]); // music brought by the AI, played in order first
   const autoDjHasPlaylistRef = useRef(false); // playing what was asked for: when it runs out the AI brings more
+  const autoDjPartyRef = useRef<Party | null>(null); // the party being played: the AI goes on with it
   const autoDjMixNowRef = useRef(false); // the DJ asked for new music: don't wait for the song to end
   const autoDjPlayedIdsRef = useRef<Set<string>>(new Set()); // oldest first
   const autoDjFailedIdsRef = useRef<Set<string>>(new Set()); // videos that gave an error
@@ -1178,6 +1181,7 @@ export default function App({ profileName }: { profileName: string }) {
     }
     autoDjPlaylistRef.current = rest;
     autoDjHasPlaylistRef.current = rest.length > 0;
+    autoDjPartyRef.current = null;
   };
 
   // The answer can take a while, so act on the console as it is then, not as it was when asked
@@ -1206,7 +1210,8 @@ export default function App({ profileName }: { profileName: string }) {
     return {
       ...request,
       hasSaved: savedTracks.length > 0,
-      exclude: customTracks.map((t) => t.youtubeId),
+      // A party takes the best songs for it, also those already in the library
+      exclude: request.party ? [] : customTracks.map((t) => t.youtubeId),
       currentState: {
         deckA: deckInfo(trackA, isPlayingA, volA, pitchA),
         deckB: deckInfo(trackB, isPlayingB, volB, pitchB),
@@ -1314,12 +1319,25 @@ export default function App({ profileName }: { profileName: string }) {
     const text = prompt.trim();
     if (!text) return;
     if (music && offerSaved(text, music)) return;
+    if (!music && isPartyRequest(text)) setPartyRequest(text);
+    else runAiRequest(text, music);
+  };
+
+  // What the DJ wrote about a party ("" with the button), while its type and ages are being asked
+  const [partyRequest, setPartyRequest] = useState<string | null>(null);
+
+  const buildParty = (party: Party) => {
+    setPartyRequest(null);
+    runAiRequest(`${party.type}: armando la fiesta`, undefined, party);
+  };
+
+  const runAiRequest = (text: string, music?: MusicSearch, party?: Party) => {
     setAiPending((prev) => [...prev, text]);
 
     aiQueueRef.current = aiQueueRef.current.then(async () => {
       setGeminiError(null);
       try {
-        let data = await callAi({ prompt: text, music });
+        let data = await callAi({ prompt: text, music, party });
         if (data.search) {
           // The AI understood what music is wanted; see first if the saved list has it
           if (offerSavedRef.current(text, data.search)) {
@@ -1349,8 +1367,10 @@ export default function App({ profileName }: { profileName: string }) {
         }
         const found = data.music?.tracks.length ?? 0;
         if (data.music?.error) showAiToast(data.music.error, true);
+        else if (party) showAiToast(`Fiesta armada con ${found} temas: ${data.blocks.join(", ")}.`);
         else showAiToast(found ? `${found === 1 ? "1 tema nuevo" : `${found} temas nuevos`} en tu biblioteca: ${data.music.tracks[0].title}${found > 1 ? "..." : ""}` : data.reasoning || "Listo.");
         applyGeminiRef.current(data); // last, so its own notices win
+        if (party && found) autoDjPartyRef.current = party;
       } catch (err: any) {
         console.error(err);
         const message = err.message || "Error al comunicarse con la IA de Gemini.";
@@ -1464,7 +1484,7 @@ export default function App({ profileName }: { profileName: string }) {
 
   // Notices go to the browser's top layer, and again on top when a video is enlarged
   const noticesRef = useRef<HTMLDivElement>(null);
-  const hasNotices = !!aiToast || aiQuestions.length > 0;
+  const hasNotices = !!aiToast || aiQuestions.length > 0 || partyRequest !== null;
   const expandedKey = expandedDecks.join();
   useLayoutEffect(() => {
     const notices = noticesRef.current;
@@ -1576,6 +1596,7 @@ export default function App({ profileName }: { profileName: string }) {
   const selectGenre = (genre: string) => {
     setSelectedGenre(genre);
     autoDjHasPlaylistRef.current = false; // from now on, the library's songs of that genre
+    autoDjPartyRef.current = null;
     const queued = autoDjQueuedRef.current;
     if (!queued?.isAutomatic || autoDjTransitioningRef.current || isOfGenre(queued.track, genre)) return;
     autoDjQueuedRef.current = null;
@@ -1614,7 +1635,7 @@ export default function App({ profileName }: { profileName: string }) {
           .map((t) => `${t.title} - ${t.artist}`);
         const { title, artist, bpm } = example;
         const genre = wantedGenre === ALL_GENRES ? example.genre : wantedGenre;
-        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent } });
+        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent, party: autoDjPartyRef.current } });
         setGeminiResponse(data);
         if (data.music?.error) throw new Error(data.music.error);
         const found: DJTrack[] = data.music.tracks.filter((t: DJTrack) => isAvailable(t, leadTrack));
@@ -1623,7 +1644,7 @@ export default function App({ profileName }: { profileName: string }) {
         const tracks = addToLibrary(found.map((t) => (isOfGenre(t, wantedGenre) ? t : { ...t, genre: wantedGenre })));
         if (autoDjActiveDeckRef.current) autoDjPlaylistRef.current.push(...tracks);
         refill.nextAt = Date.now() + AUTO_DJ_REFILL_EVERY_MS;
-        showAiToast(`La IA agregó ${tracks.length === 1 ? "1 tema parecido" : `${tracks.length} temas parecidos`} para que siga la música.`);
+        showAiToast(`La IA agregó ${tracks.length === 1 ? "1 tema parecido" : `${tracks.length} temas ${autoDjPartyRef.current ? "para la fiesta" : "parecidos"}`} para que siga la música.`);
       } catch (err: any) {
         console.error("Auto DJ refill failed:", err);
         const message = err.message || "No se pudieron agregar más temas.";
@@ -1849,6 +1870,7 @@ export default function App({ profileName }: { profileName: string }) {
       autoDjQueuedRef.current = null;
       autoDjPlaylistRef.current = [];
       autoDjHasPlaylistRef.current = false;
+      autoDjPartyRef.current = null;
       autoDjMixNowRef.current = false;
       autoDjTransitioningRef.current = false;
       autoDjActiveDeckRef.current = null;
@@ -2271,6 +2293,7 @@ export default function App({ profileName }: { profileName: string }) {
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {[
+                        { label: "🎉 Armar fiesta", run: () => setPartyRequest("") },
                         { label: "🎵 Trae reggaetón", run: () => askForMusic("reggaetón para bailar", "reggaeton para bailar exitos", "reggaeton") },
                         { label: "🪗 Trae cumbia", run: () => askForMusic("cumbias conocidas", "cumbias clasicas exitos", "cumbia") },
                         { label: "🎸 Rock en español", run: () => askForMusic("clásicos del rock en español", "rock en español clasicos", "rock español") },
@@ -2410,6 +2433,18 @@ export default function App({ profileName }: { profileName: string }) {
           className="fixed z-50 m-0 p-0 border-0 bg-transparent text-white top-auto bottom-16 inset-x-4 w-auto sm:left-auto sm:w-96 space-y-2"
           id="ai-notices"
         >
+      {partyRequest !== null && (
+        <PartyQuestion
+          key={partyRequest}
+          request={partyRequest}
+          onBuild={buildParty}
+          onSearchOnly={() => {
+            setPartyRequest(null);
+            runAiRequest(partyRequest);
+          }}
+          onCancel={() => setPartyRequest(null)}
+        />
+      )}
       {aiQuestions.length > 0 && (
         <div className="rounded-xl border border-purple-600 bg-zinc-950 p-4 shadow-2xl space-y-3" role="alertdialog" aria-label="Elegir de dónde traer la música" id="ai-question">
           <div className="flex items-start gap-2 text-sm">
