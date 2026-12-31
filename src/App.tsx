@@ -12,6 +12,7 @@ import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
 import { LockedPhoneLink } from "./components/LockedPhoneLink";
 import { DanceFloor, FloorNeed } from "./components/DanceFloor";
+import { SEARCHES_PER_DAY, addSearches, searchesUsed } from "./searches";
 import { PartyQuestion } from "./components/PartyQuestion";
 import { Party, isPartyRequest } from "./party";
 import { FullscreenButton } from "./components/FullscreenButton";
@@ -1286,7 +1287,7 @@ export default function App({ profileName }: { profileName: string }) {
       fetch("/api/gemini-control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildAiRequestRef.current(request)),
+        body: JSON.stringify({ ...buildAiRequestRef.current(request), searchesLeft: Math.max(0, SEARCHES_PER_DAY - searchesUsed()) }),
       });
 
     let res: Response;
@@ -1319,9 +1320,11 @@ export default function App({ profileName }: { profileName: string }) {
           : "El servidor de Gemini no respondió correctamente."
       );
     }
-    return res.json().catch(() => {
+    const data = await res.json().catch(() => {
       throw new Error("La IA no respondió bien. Intenta de nuevo.");
     });
+    addSearches(data.usage?.searches);
+    return data;
   };
 
   // Runs in the background: the console stays usable, the panel can be closed, and more requests
@@ -2516,7 +2519,7 @@ export default function App({ profileName }: { profileName: string }) {
                   <div className="border-t border-zinc-850 pt-2 flex justify-between text-[8px] text-zinc-600">
                     <span>HISTORY: {geminiHistory.length} LOGS</span>
                     {geminiResponse?.usage && (
-                      <span id="ai-usage">ÚLTIMO PEDIDO: {geminiResponse.usage.input + geminiResponse.usage.output} TOKENS</span>
+                      <span id="ai-usage">ÚLTIMO PEDIDO: {geminiResponse.usage.input + geminiResponse.usage.output} TOKENS · BÚSQUEDAS DE HOY: {searchesUsed()} DE {SEARCHES_PER_DAY}</span>
                     )}
                   </div>
                 </div>

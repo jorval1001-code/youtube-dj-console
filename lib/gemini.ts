@@ -4,6 +4,8 @@ export interface TokenUsage {
   calls: number;
   input: number;
   output: number; // includes thinking, which is billed as output
+  searches: number; // on YouTube, which allows the whole site 100 a day
+  maxSearches?: number; // what this user has left today
 }
 
 // Fast model first; the larger one covers for it when it is overloaded or too slow
@@ -54,6 +56,9 @@ export async function askGeminiJson(prompt: string, apiKey: string, budgetMs: nu
         if (err?.status >= 400 && err.status < 500 && err.status !== 429 && err.status !== 404) throw err;
       }
     }
+  }
+  if (/abort|timeout/i.test(`${(lastError as any)?.name} ${(lastError as any)?.message}`)) {
+    throw Object.assign(new Error("La IA tardó demasiado en responder. Intenta de nuevo."), { name: "TimeoutError" });
   }
   throw lastError;
 }

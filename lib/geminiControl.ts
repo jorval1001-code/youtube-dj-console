@@ -1,8 +1,10 @@
 import { askGeminiJson, TokenUsage } from "./gemini.js";
 import { findMore, findParty, readParty } from "./party.js";
-import { DEFAULT_COUNT, MAX_CANDIDATES, findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
+import { hasStore } from "./songStore.js";
+import { DEFAULT_COUNT, MAX_CANDIDATES, findKnown, findMusic, FoundTrack, stillAvailable, USER_LIMIT } from "./musicSearch.js";
 
 interface ControlRequest {
+  searchesLeft?: number; // YouTube searches this user has left today
   prompt?: string;
   currentState?: any;
   music?: any; // a ready-made search from a quick button: skips the first Gemini call
@@ -61,6 +63,8 @@ Answer only with JSON: {"query":string}`, gemini, 12000, usage);
     prompt: `Songs to mix after "${title}" by ${artist}: same genre${genre ? ` (${genre})` : ""}${bpm ? `, close to ${bpm} BPM` : ""}. Not these: ${recent}`,
   };
 }
+
+const REFILLING = "Agregando temas parecidos para que no se corte la música.";
 
 const SAYS_SAVED = /bibliotec|\blista|guardad|ya (escuch|son|pas)|library|playlist|saved/i;
 const SAYS_NEW = /nuev|\botr[oa]s?\b|distint|diferent|\bnew\b|different/i;
@@ -126,7 +130,8 @@ export async function runGeminiControl(
     return { available: await stillAvailable(ids, keys.youtube) };
   }
   if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
-  const usage: TokenUsage = { calls: 0, input: 0, output: 0 };
+  const usage: TokenUsage = { calls: 0, input: 0, output: 0, searches: 0 };
+  if (Number.isFinite(body.searchesLeft)) usage.maxSearches = Math.max(0, Number(body.searchesLeft));
 
   // Requests for named songs: a whole party, more of it, or what an empty dance floor needs
   const wantsMore = body.refill?.party || body.refill?.need;
@@ -136,6 +141,8 @@ export async function runGeminiControl(
       ({ reasoning, blocks, actions: [], music: { play: !wantsMore, deck: null, tracks, error }, usage });
     const both = { gemini: keys.gemini, youtube: keys.youtube };
     try {
+      // Before asking Gemini in vain. With the shared songs there may be enough without searching.
+      if (usage.maxSearches === 0 && !hasStore()) throw new Error(USER_LIMIT);
       const { tracks, blocks, reasoning } = wantsMore
         ? { tracks: await findMore(body.refill, both, usage, country), blocks: [], reasoning: "Eligiendo lo que sigue para la pista." }
         : await findParty(readParty(body.party), both, usage, country);
@@ -149,11 +156,20 @@ export async function runGeminiControl(
     }
   }
 
+  const exclude = new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []);
+  const playing = [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean);
+
+  if (body.refill && keys.youtube) {
+    const request = { query: "", count: DEFAULT_COUNT, longMixes: false, exclude, playing, bpm: Math.round(Number(body.refill.bpm)) || undefined };
+    const tracks = await findKnown(request, { genre: clean(body.refill.genre) }, null, keys.youtube, country);
+    if (tracks) return { reasoning: REFILLING, actions: [], music: { play: false, deck: null, tracks, error: null }, usage };
+  }
+
   const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage) : null;
   const prompt = refill?.prompt ?? String(body.prompt || "").trim();
 
   const result = refill
-    ? { reasoning: "Agregando temas parecidos para que no se corte la música.", actions: [], music: refill.music }
+    ? { reasoning: REFILLING, actions: [], music: refill.music }
     : body.music
     ? { reasoning: "Buscando música nueva para ti.", actions: [], music: body.music }
     : keepToRequest(await askGeminiJson(buildPrompt(prompt, body.currentState), keys.gemini, 28000, usage), prompt);
@@ -177,10 +193,11 @@ export async function runGeminiControl(
         count: Math.max(1, Math.min(MAX_CANDIDATES, Math.round(Number(music.count)) || DEFAULT_COUNT)),
         longMixes: music.longMixes === true,
         bpm: refill?.bpm || undefined,
-        playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),
-        exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
+        playing,
+        exclude,
       };
-      tracks = await findMusic(request, prompt, { gemini: keys.gemini, youtube: keys.youtube }, usage, country);
+      const known = refill ? null : await findKnown(request, music.match || {}, prompt, keys.youtube, country);
+      tracks = known ?? await findMusic(request, prompt, { gemini: keys.gemini, youtube: keys.youtube }, usage, country);
       if (tracks.length === 0) error = "No encontré videos que se puedan reproducir aquí. Prueba con otro pedido.";
     } catch (err: any) {
       console.error("Music search failed:", err);

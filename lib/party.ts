@@ -91,7 +91,7 @@ Answer only with JSON: {"reasoning":string (Spanish, at most 20 words),"blocks":
     return { tracks: await findMusic(request, describe(party, country), keys, usage, country), blocks: [party.type], reasoning: "" };
   }
 
-  const tracks = unique(await findSongs(varied(blocks.flatMap((b: any) => b.songs)), keys.youtube, country));
+  const tracks = unique(await findSongs(varied(blocks.flatMap((b: any) => b.songs)), keys.youtube, usage, country));
   const titles = new Set(tracks.map((t) => t.title));
   return {
     tracks,
@@ -128,7 +128,7 @@ export async function findMore(refill: any, keys: Keys, usage: TokenUsage, count
 On air: ${onAir}. Played before, newest first: ${list(refill.recent, 12) || "nothing"}.${liked ? ` People liked: ${liked}.` : ""}${disliked ? ` People did not like: ${disliked}; avoid that kind.` : ""}
 ${NEEDS[refill.need] ?? "Choose what comes next; change era or genre if the latest are all alike."} Not those already played.
 Choose ${SONGS_PER_BLOCK} songs, best first. ${SONGS}
-Answer only with JSON: {"songs":[[...]]}`, keys.gemini, 15000, usage);
+Answer only with JSON: {"songs":[[...]]}`, keys.gemini, 28000, usage);
   const songs = readSongs(answer.songs);
-  return songs.length ? unique(await findSongs(songs, keys.youtube, country)) : [];
+  return songs.length ? unique(await findSongs(songs, keys.youtube, usage, country)) : [];
 }
