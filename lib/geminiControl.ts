@@ -48,7 +48,7 @@ async function planRefill(refill: any, gemini: string, usage: TokenUsage, countr
   const recent = (Array.isArray(refill.recent) ? refill.recent : []).slice(0, 12).map(clean).join("; ");
   if (refill.party) {
     const more = await planPartyRefill(readParty(refill.party), [title, recent].filter(Boolean).join("; "), gemini, usage, country);
-    return { music: { query: more.query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false }, bpm: 0, prompt: more.prompt };
+    return { music: { query: more.query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false }, bpm: 0, mustReview: more.mustReview, prompt: more.prompt };
   }
   let query = `${genre || artist} ${genre ? "mejores canciones" : "mix"}`;
   try {
@@ -60,6 +60,7 @@ Answer only with JSON: {"query":string}`, gemini, 12000, usage);
     console.warn("Gemini could not plan the refill, searching by genre:", err);
   }
   return {
+    mustReview: false,
     music: { query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false },
     bpm,
     prompt: `Songs to mix after "${title}" by ${artist}: same genre${genre ? ` (${genre})` : ""}${bpm ? `, close to ${bpm} BPM` : ""}. Not these: ${recent}`,
@@ -174,6 +175,7 @@ export async function runGeminiControl(
         count: Math.max(1, Math.min(MAX_CANDIDATES, Math.round(Number(music.count)) || DEFAULT_COUNT)),
         longMixes: music.longMixes === true,
         bpm: refill?.bpm || undefined,
+        mustReview: refill?.mustReview,
         playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),
         exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
       };
