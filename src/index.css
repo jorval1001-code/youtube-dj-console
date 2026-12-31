@@ -89,5 +89,4 @@ iframe[id^="youtube-player-container-"] {
 }
 @media (prefers-reduced-motion: reduce) {
   .holiday-bulb { animation: none; }
-  .holiday-flake { display: none; }
 }

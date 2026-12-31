@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { Disc, Pencil, Plus } from "lucide-react";
 import { MAX_NAME_LENGTH, MAX_PROFILES, PROFILE_COLORS, Profile, deleteProfileData, loadProfiles, saveProfiles } from "../profiles";
-import { HolidayLights } from "./Holiday";
-import { BraveLink } from "./BraveLink";
+import { HolidayLights, Snow } from "./Holiday";
+import { LockedPhoneLink } from "./LockedPhoneLink";
 
 export const ProfilePicker: React.FC<{ onEnter: (profile: Profile) => void }> = ({ onEnter }) => {
   const [profiles, setProfiles] = useState(loadProfiles);
@@ -59,16 +59,17 @@ export const ProfilePicker: React.FC<{ onEnter: (profile: Profile) => void }> = 
   };
 
   return (
-    <main className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col" id="profile-picker">
+    <main className="min-h-dvh bg-[#09090b] text-zinc-100 relative flex flex-col" id="profile-picker">
+      <div className="absolute inset-x-0 top-0 h-80 pointer-events-none"><Snow /></div>
       <HolidayLights />
-      <div className="flex-1 flex flex-col items-center justify-center gap-8 p-6 text-center">
+      <div className="relative flex-1 flex flex-col items-center justify-center gap-8 p-6 text-center">
         <div>
           <Disc className="w-12 h-12 mx-auto mb-3 text-cyan-400" />
           <h1 className="text-2xl font-black">¿Quién pone la música?</h1>
           <p className="text-sm text-zinc-400 mt-1">Cada perfil tiene su propia lista de temas e historial en este aparato.</p>
         </div>
 
-        <BraveLink />
+        <LockedPhoneLink />
 
         {profiles.length > 0 && (
           <div className="flex flex-wrap justify-center gap-5">

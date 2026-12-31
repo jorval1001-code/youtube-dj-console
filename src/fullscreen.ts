@@ -1,8 +1,8 @@
-import { IS_TV } from "./tv";
+import { IS_PHONE } from "./tv";
 
-// On Android phones the console hides the browser's address bar. Installed as an app there is no bar to hide.
+// On phones the console hides the browser's address bar. Installed as an app there is no bar to hide.
 export const USES_FULLSCREEN =
-  /Android/.test(navigator.userAgent) && !IS_TV && document.fullscreenEnabled && matchMedia("(display-mode: browser)").matches;
+  IS_PHONE && document.fullscreenEnabled && matchMedia("(display-mode: browser)").matches;
 
 const OFF_KEY = "ytdj_fullscreen_off";
 
