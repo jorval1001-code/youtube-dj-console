@@ -11,6 +11,7 @@ import { IS_TV } from "./tv";
 import { hideCaptions } from "./captions";
 import { leaveProfile, profileKey } from "./profiles";
 import { LockedPhoneLink } from "./components/LockedPhoneLink";
+import { DanceFloor, FloorNeed } from "./components/DanceFloor";
 import { PartyQuestion } from "./components/PartyQuestion";
 import { Party, isPartyRequest } from "./party";
 import { FullscreenButton } from "./components/FullscreenButton";
@@ -23,6 +24,7 @@ const MAX_HISTORY_ENTRIES = 60;
 const LS_CUSTOM_TRACKS_KEY = "ytdj_custom_tracks";
 const LS_ORDER_KEY = "ytdj_library_order"; // set once the library has been put oldest first
 const LS_PLAYED_KEY = "ytdj_played_tracks";
+const LS_RATINGS_KEY = "ytdj_ratings";
 const LS_GENRE_OVERRIDES_KEY = "ytdj_genre_overrides";
 const PLAYED_AFTER_MS = 10000; // a song joins the saved list after sounding this long
 const MAX_AI_TRACKS = 200;
@@ -168,6 +170,14 @@ export default function App({ profileName }: { profileName: string }) {
     } catch {}
     return Object.fromEntries([...playbackHistory].reverse().map((e) => [e.track.id, e.playedAt]));
   });
+  // What worked on the dance floor (1) and what didn't (-1), by track id. Auto DJ avoids the latter.
+  const [ratings, setRatings] = useState<Record<string, number>>(() => {
+    try { return JSON.parse(localStorage.getItem(profileKey(LS_RATINGS_KEY)) || "{}"); } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(profileKey(LS_RATINGS_KEY), JSON.stringify(ratings)); } catch {}
+  }, [ratings]);
+  const isDisliked = (t: DJTrack) => ratings[t.id] === -1;
   const savedTracks = libraryTracks.filter((t) => playedAt[t.id]); // in the library's order
 
   useEffect(() => {
@@ -1528,7 +1538,7 @@ export default function App({ profileName }: { profileName: string }) {
   };
 
   const isAvailable = (t: DJTrack, leadTrack: DJTrack) =>
-    t.id !== leadTrack.id && !autoDjPlayedIdsRef.current.has(t.id) && !autoDjFailedIdsRef.current.has(t.id);
+    t.id !== leadTrack.id && !isDisliked(t) && !autoDjPlayedIdsRef.current.has(t.id) && !autoDjFailedIdsRef.current.has(t.id);
 
   // The AI's list in order, then the next similar song down the library. `acceptAny` takes whatever there is,
   // even a repeat, so the music never stops.
@@ -1556,7 +1566,7 @@ export default function App({ profileName }: { profileName: string }) {
     const order = [...autoDjPlayedIdsRef.current];
     return pool
       .filter((t) => t.id !== leadTrack.id && !autoDjFailedIdsRef.current.has(t.id))
-      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))[0] ?? null;
+      .sort((a, b) => Number(isDisliked(a)) - Number(isDisliked(b)) || order.indexOf(a.id) - order.indexOf(b.id))[0] ?? null;
   };
 
   const markAutoDjPlayed = (id: string) => {
@@ -1604,6 +1614,113 @@ export default function App({ profileName }: { profileName: string }) {
     handleResetTrack(autoDjActiveDeckRef.current === "A" ? "B" : "A");
   };
 
+  const ratedTitles = (rating: number) =>
+    libraryTracks.filter((t) => ratings[t.id] === rating).slice(-8).map((t) => `${t.title} - ${t.artist}`);
+
+  const recentTitles = (leadTrack: DJTrack) =>
+    [...autoDjPlayedIdsRef.current].reverse()
+      .map((id) => libraryTracks.find((t) => t.id === id))
+      .filter((t): t is DJTrack => !!t && t.id !== leadTrack.id)
+      .slice(0, 12)
+      .map((t) => `${t.title} - ${t.artist}`);
+
+  // Mixes a song in right away. The one that was waiting goes back to its place.
+  const mixNow = (track: DJTrack, leadDeck: "A" | "B") => {
+    const queued = autoDjQueuedRef.current;
+    if (queued && queued.track.id !== track.id) {
+      autoDjPlayedIdsRef.current.delete(queued.track.id);
+      autoDjPlaylistRef.current.unshift(queued.track);
+    }
+    autoDjPlaylistRef.current = autoDjPlaylistRef.current.filter((t) => t.id !== track.id);
+    if (queued?.track.id !== track.id) handleLoadTrack(track, leadDeck === "A" ? "B" : "A");
+    autoDjMixNowRef.current = true;
+  };
+
+  // The dance floor is emptying: change course now, with what there is or else with the AI
+  const reactToFloor = (need: FloorNeed) => {
+    const leadDeck = autoDjActiveDeckRef.current;
+    const leadTrack = leadDeck === "A" ? trackA : trackB;
+    if (!leadDeck || !leadTrack) return;
+    if (autoDjTransitioningRef.current || autoDjMixNowRef.current) {
+      showAiToast("Ya hay una mezcla en marcha. Prueba de nuevo cuando termine.");
+      return;
+    }
+
+    const queued = autoDjQueuedRef.current;
+    if (need === "skip") {
+      const next = queued?.track ?? pickNextAutoDjTrack(leadTrack, true);
+      if (next) mixNow(next, leadDeck);
+      else showAiToast("No hay otro tema para poner. Pídele música a la IA.", true);
+      return;
+    }
+
+    if (need === "genre") setSelectedGenre(ALL_GENRES);
+    const suits = (t: DJTrack) =>
+      need === "genre" ? !isSimilar({ ...t, bpm: 0 }, leadTrack) : (need === "energy" ? t.energy : t.fame) === 5;
+    const appeal = (t: DJTrack) => (t.energy ?? 0) + (t.fame ?? 0) + (ratings[t.id] === 1 ? 5 : 0);
+    const waiting = queued?.isAutomatic ? [queued.track] : [];
+    // At a party its own songs come first; the library may have anything
+    const fromList = [...waiting, ...autoDjPlaylistRef.current];
+    const available = (tracks: DJTrack[]) =>
+      tracks.filter((t) => suits(t) && (need === "genre" || isWanted(t)) && (waiting.includes(t) ? !isDisliked(t) : isAvailable(t, leadTrack)));
+    const options = available(fromList).length || autoDjPartyRef.current ? available(fromList) : available(libraryTracks);
+    if (options.length > 0) {
+      const best = options.reduce((a, b) => (appeal(b) > appeal(a) ? b : a));
+      mixNow(best, leadDeck);
+      // What follows goes the same way
+      const goesFirst = (t: DJTrack) => Number(suits(t));
+      autoDjPlaylistRef.current = [...autoDjPlaylistRef.current].sort((a, b) => goesFirst(b) - goesFirst(a));
+      showAiToast(`Entra "${best.title}".`);
+      return;
+    }
+    askForFloor(need, leadTrack);
+  };
+
+  const askForFloor = (need: FloorNeed, leadTrack: DJTrack) => {
+    showAiToast("La IA está buscando algo para levantar la pista...");
+    setAiPending((prev) => [...prev, "Levantar la pista"]);
+    aiQueueRef.current = aiQueueRef.current.then(async () => {
+      try {
+        const { title, artist, genre } = leadTrack;
+        const data = await callAi({
+          prompt: "",
+          refill: { need, title, artist, genre, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), party: autoDjPartyRef.current },
+        });
+        setGeminiResponse(data);
+        if (data.music?.error) throw new Error(data.music.error);
+        applyFloorRef.current(data.music.tracks);
+      } catch (err: any) {
+        console.error("Dance floor request failed:", err);
+        showAiToast(err.message || "La IA no pudo ayudar esta vez.", true);
+      } finally {
+        setAiPending((prev) => prev.slice(1));
+      }
+    });
+  };
+
+  // Acts on the console as it is when the answer arrives
+  const applyFloorSongs = (tracks: DJTrack[]) => {
+    const leadDeck = autoDjActiveDeckRef.current;
+    const leadTrack = leadDeck === "A" ? trackA : trackB;
+    if (!leadDeck || !leadTrack) return; // Auto DJ was turned off meanwhile
+    const fresh = tracks.filter((t) => isAvailable(t, leadTrack) || autoDjQueuedRef.current?.track.id === t.id);
+    if (fresh.length === 0) throw new Error("La IA no encontró nada distinto por ahora.");
+    setSelectedGenre(ALL_GENRES);
+    const [first, ...rest] = addToLibrary(fresh);
+    const canMix = !autoDjTransitioningRef.current;
+    if (canMix) mixNow(first, leadDeck);
+    // Before what was coming, also before the song that has just given up its place
+    const ids = new Set(fresh.map((t) => t.id));
+    const others = autoDjPlaylistRef.current.filter((t) => !ids.has(t.id));
+    autoDjPlaylistRef.current = [...(canMix ? [] : [first]), ...rest, ...others];
+    autoDjHasPlaylistRef.current = true;
+    showAiToast(`Entra "${first.title}" y ${rest.length} temas más para levantar la pista.`);
+  };
+  const applyFloorRef = useRef(applyFloorSongs);
+  useEffect(() => {
+    applyFloorRef.current = applyFloorSongs;
+  });
+
   // When few similar songs are left, asks the AI for more of the same genre and tempo
   const refillAutoDj = (leadTrack: DJTrack) => {
     const refill = autoDjRefillRef.current;
@@ -1628,14 +1745,9 @@ export default function App({ profileName }: { profileName: string }) {
       try {
         if (!autoDjActiveDeckRef.current) return; // turned off meanwhile
         if (autoDjPlaylistRef.current.length >= AUTO_DJ_MIN_UPCOMING) return; // a request brought music meanwhile
-        const recent = [...autoDjPlayedIdsRef.current].reverse()
-          .map((id) => libraryTracks.find((t) => t.id === id))
-          .filter((t): t is DJTrack => !!t && t.id !== leadTrack.id)
-          .slice(0, 12)
-          .map((t) => `${t.title} - ${t.artist}`);
         const { title, artist, bpm } = example;
         const genre = wantedGenre === ALL_GENRES ? example.genre : wantedGenre;
-        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent, party: autoDjPartyRef.current } });
+        const data = await callAi({ prompt: "", refill: { title, artist, genre, bpm, recent: recentTitles(leadTrack), liked: ratedTitles(1), disliked: ratedTitles(-1), party: autoDjPartyRef.current } });
         setGeminiResponse(data);
         if (data.music?.error) throw new Error(data.music.error);
         const found: DJTrack[] = data.music.tracks.filter((t: DJTrack) => isAvailable(t, leadTrack));
@@ -1915,6 +2027,8 @@ export default function App({ profileName }: { profileName: string }) {
     setIsAutoDjOn(true);
   };
 
+  const liveTrack = autoDjActiveDeckRef.current === "B" ? trackB : trackA;
+
   return (
     <main className="min-h-dvh bg-[#09090b] text-zinc-100 flex flex-col justify-between" id="app-root">
       {/* ================= HEADER CONTROLS ================= */}
@@ -2073,6 +2187,17 @@ export default function App({ profileName }: { profileName: string }) {
                 </div>
                 <span className="text-zinc-400 truncate">{autoDjStatus}</span>
               </div>
+            )}
+            {isAutoDjOn && liveTrack && (
+              <DanceFloor
+                song={liveTrack.title}
+                rating={ratings[liveTrack.id] ?? 0}
+                onRate={(rating) => {
+                  setRatings((prev) => ({ ...prev, [liveTrack.id]: rating }));
+                  if (rating === -1) showAiToast("Anotado: Auto DJ no lo va a elegir más en este perfil.");
+                }}
+                onReact={reactToFloor}
+              />
             )}
 
             {/* Shown after returning from a locked screen that cut YouTube playback */}

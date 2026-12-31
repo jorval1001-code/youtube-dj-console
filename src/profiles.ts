@@ -21,6 +21,7 @@ const PROFILE_DATA_KEYS = [
   "ytdj_library_order",
   "ytdj_bpm_overrides",
   "ytdj_genre_overrides",
+  "ytdj_ratings",
 ];
 
 const keyFor = (key: string, id: string) => (id === MAIN_ID ? key : `${key}:${id}`);

@@ -7,6 +7,8 @@ export interface DJTrack {
   duration: string;
   youtubeId: string;
   addedAt?: number; // set on tracks brought by the AI; YouTube data may only be kept for 30 days
+  energy?: number; // 1-5 on the dance floor, and
+  fame?: number; // 1-5 how many people know it: the AI's estimates
   isLocalFile?: boolean; // true when loaded from a local MP3 (emergency/offline fallback), not YouTube
 }
 

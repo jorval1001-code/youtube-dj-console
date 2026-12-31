@@ -1,5 +1,5 @@
 import { askGeminiJson, TokenUsage } from "./gemini.js";
-import { findParty, planPartyRefill, readParty } from "./party.js";
+import { findMore, findParty, readParty } from "./party.js";
 import { DEFAULT_COUNT, MAX_CANDIDATES, findMusic, FoundTrack, stillAvailable } from "./musicSearch.js";
 
 interface ControlRequest {
@@ -40,16 +40,12 @@ ${describeMixer(state.mixer)}
 User: ${JSON.stringify(prompt.slice(0, 500))}`;
 
 /** What to search so Auto DJ can go on with the same style and tempo. */
-async function planRefill(refill: any, gemini: string, usage: TokenUsage, country?: string) {
+async function planRefill(refill: any, gemini: string, usage: TokenUsage) {
   const title = clean(refill.title);
   const artist = clean(refill.artist);
   const genre = /^youtube$/i.test(refill.genre) ? "" : clean(refill.genre);
   const bpm = Math.round(Number(refill.bpm)) || 0;
   const recent = (Array.isArray(refill.recent) ? refill.recent : []).slice(0, 12).map(clean).join("; ");
-  if (refill.party) {
-    const more = await planPartyRefill(readParty(refill.party), [title, recent].filter(Boolean).join("; "), gemini, usage, country);
-    return { music: { query: more.query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false }, bpm: 0, mustReview: more.mustReview, prompt: more.prompt };
-  }
   let query = `${genre || artist} ${genre ? "mejores canciones" : "mix"}`;
   try {
     const answer = await askGeminiJson(`A DJ is playing "${title}" by ${artist}${genre ? ` (${genre})` : ""}${bpm ? `, ${bpm} BPM` : ""}. Already played: ${recent || "nothing else"}.
@@ -60,7 +56,6 @@ Answer only with JSON: {"query":string}`, gemini, 12000, usage);
     console.warn("Gemini could not plan the refill, searching by genre:", err);
   }
   return {
-    mustReview: false,
     music: { query, count: DEFAULT_COUNT, longMixes: false, deck: null, play: false },
     bpm,
     prompt: `Songs to mix after "${title}" by ${artist}: same genre${genre ? ` (${genre})` : ""}${bpm ? `, close to ${bpm} BPM` : ""}. Not these: ${recent}`,
@@ -133,21 +128,28 @@ export async function runGeminiControl(
   if (!keys.gemini) throw new Error("GEMINI_API_KEY is not defined in environment variables");
   const usage: TokenUsage = { calls: 0, input: 0, output: 0 };
 
-  if (body.party) {
+  // Requests for named songs: a whole party, more of it, or what an empty dance floor needs
+  const wantsMore = body.refill?.party || body.refill?.need;
+  if (body.party || wantsMore) {
     if (!keys.youtube) throw new Error("YOUTUBE_API_KEY is not defined in environment variables");
     const answer = (tracks: FoundTrack[], error: string | null, reasoning = "", blocks: string[] = []) =>
-      ({ reasoning, blocks, actions: [], music: { play: true, deck: null, tracks, error }, usage });
+      ({ reasoning, blocks, actions: [], music: { play: !wantsMore, deck: null, tracks, error }, usage });
+    const both = { gemini: keys.gemini, youtube: keys.youtube };
     try {
-      const { tracks, blocks, reasoning } = await findParty(readParty(body.party), { gemini: keys.gemini, youtube: keys.youtube }, usage, country);
+      const { tracks, blocks, reasoning } = wantsMore
+        ? { tracks: await findMore(body.refill, both, usage, country), blocks: [], reasoning: "Eligiendo lo que sigue para la pista." }
+        : await findParty(readParty(body.party), both, usage, country);
       console.log(`Gemini usage: ${usage.calls} calls, ${usage.input} in, ${usage.output} out`);
-      return answer(tracks, tracks.length ? null : "No encontré temas para esa fiesta. Prueba con otras opciones.", reasoning, blocks);
+      return answer(tracks, tracks.length ? null : "No encontré temas para la fiesta. Prueba con otras opciones.", reasoning, blocks);
     } catch (err: any) {
       console.error("Party search failed:", err);
-      return answer([], err.name === "TimeoutError" ? "YouTube tardó demasiado. Intenta de nuevo." : err.message);
+      // Gemini's errors carry a status; ours are already written for the DJ
+      const message = err.status ? "La IA está saturada en este momento. Intenta de nuevo en unos segundos." : err.message;
+      return answer([], err.name === "TimeoutError" ? "La búsqueda tardó demasiado. Intenta de nuevo." : message);
     }
   }
 
-  const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage, country) : null;
+  const refill = body.refill ? await planRefill(body.refill, keys.gemini, usage) : null;
   const prompt = refill?.prompt ?? String(body.prompt || "").trim();
 
   const result = refill
@@ -175,7 +177,6 @@ export async function runGeminiControl(
         count: Math.max(1, Math.min(MAX_CANDIDATES, Math.round(Number(music.count)) || DEFAULT_COUNT)),
         longMixes: music.longMixes === true,
         bpm: refill?.bpm || undefined,
-        mustReview: refill?.mustReview,
         playing: [body.currentState?.deckA, body.currentState?.deckB].map((d) => clean(d?.track?.title)).filter(Boolean),
         exclude: new Set(Array.isArray(body.exclude) ? body.exclude.map(String) : []),
       };
